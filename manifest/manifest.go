@@ -49,8 +49,9 @@ type Manifest struct {
 	Summary   string       `json:"summary,omitempty"`
 	Notes     string       `json:"notes,omitempty"`
 	Changelog string       `json:"changelog,omitempty"`
-	Author    string       `json:"author,omitempty"`
-	Window    WindowConfig `json:"window,omitempty"`
+	Author           string       `json:"author,omitempty"`
+	RequiredRuntimes []string     `json:"required_runtimes,omitempty"`
+	Window           WindowConfig `json:"window,omitempty"`
 	Go        GoConfig     `json:"go,omitempty"`
 	Web       WebConfig    `json:"web,omitempty"`
 	Artifact  string       `json:"artifact,omitempty"` // optional prebuilt file path for "generic"

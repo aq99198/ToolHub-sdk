@@ -478,6 +478,7 @@ func runPublish(args []string) error {
 		Compressed:       res.Compressed,
 		Entry:            res.Entry,
 		RunAsAdmin:       m.Window.RunAsAdmin,
+		RequiredRuntimes: m.RequiredRuntimes,
 		OriginalFilename: res.OriginalFilename,
 		RawSHA256:        res.RawSHA256,
 	}, res.UploadFile, func(sent, total int64) {

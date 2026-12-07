@@ -95,6 +95,7 @@ type PrepareRequest struct {
 	Compressed       string   `json:"compressed,omitempty"`
 	Entry            string   `json:"entry,omitempty"`
 	RunAsAdmin       bool     `json:"run_as_admin,omitempty"`
+	RequiredRuntimes []string `json:"required_runtimes,omitempty"`
 	OriginalFilename string   `json:"original_filename"`
 	RawSHA256        string   `json:"raw_sha256"`
 	FileSize         int64    `json:"file_size"`
