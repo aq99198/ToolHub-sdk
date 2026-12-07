@@ -23,25 +23,30 @@ import (
 	"github.com/aq99198/ToolHub-sdk/buildinfo"
 )
 
-// Meta describes a ToolHub applet (window defaults and metadata).
+// Meta describes a ToolHub applet (window defaults, UI card metadata, and runtime dependencies).
 type Meta struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Version         string   `json:"version"`
-	Category        string   `json:"category,omitempty"`
-	Tags            []string `json:"tags,omitempty"`
-	Summary         string   `json:"summary,omitempty"`
-	Author          string   `json:"author,omitempty"`
-	Mode            string   `json:"mode,omitempty"` // "web" or "native"
-	Width           int      `json:"width,omitempty"`
-	Height          int      `json:"height,omitempty"`
-	MinWidth        int      `json:"min_width,omitempty"`
-	MinHeight       int      `json:"min_height,omitempty"`
-	BackgroundColor string   `json:"background_color,omitempty"`
-	SingleInstance  bool     `json:"single_instance,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Version          string   `json:"version"`
+	Category         string   `json:"category,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	Summary          string   `json:"summary,omitempty"`
+	Notes            string   `json:"notes,omitempty"`
+	Author           string   `json:"author,omitempty"`
+	Changelog        string   `json:"changelog,omitempty"`
+	Mode             string   `json:"mode,omitempty"` // "web" or "native"
+	Width            int      `json:"width,omitempty"`
+	Height           int      `json:"height,omitempty"`
+	MinWidth         int      `json:"min_width,omitempty"`
+	MinHeight        int      `json:"min_height,omitempty"`
+	BackgroundColor  string   `json:"background_color,omitempty"`
+	RunAsAdmin       bool     `json:"run_as_admin,omitempty"`
+	SingleInstance   bool     `json:"single_instance,omitempty"`
+	RequiredRuntimes []string `json:"required_runtimes,omitempty"`
 }
 
-func (m Meta) normalized() Meta {
+// Normalized fills in sensible default window geometry, category, and version values.
+func (m Meta) Normalized() Meta {
 	if m.Category == "" {
 		m.Category = "通用工具"
 	}
@@ -101,6 +106,8 @@ type Context struct {
 	AppletID   string
 	DataDir    string
 	Standalone bool
+	CatalogURL string
+	PublicKey  string
 	BaseURL    string
 
 	mu        sync.RWMutex
@@ -203,7 +210,7 @@ type StandaloneOptions struct {
 //   - Single-instance lock + second-instance window focus
 //   - Secure 127.0.0.1 loopback HTTP server with /_framework/theme.css & /_framework/info
 func RunStandalone(app Applet, opts StandaloneOptions) error {
-	meta := app.Meta().normalized()
+	meta := app.Meta().Normalized()
 	if opts.Version != "" {
 		meta.Version = opts.Version
 	} else if buildinfo.Version != "" && buildinfo.Version != "0.1.0" {
@@ -339,12 +346,12 @@ func startAppletWebServer(webApp WebApplet, handlerApp HandlerProvider, listenAd
 		if assetsFS := webApp.Assets(); assetsFS != nil {
 			mux.Handle("/", http.FileServer(http.FS(assetsFS)))
 		}
-		appHandler = secureLoopbackMiddleware(hostAddr, mux)
+		appHandler = SecureLoopbackMiddleware(hostAddr, mux)
 	}
 
 	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/_framework/") {
-			secureLoopbackMiddleware(hostAddr, fwMux).ServeHTTP(w, r)
+			SecureLoopbackMiddleware(hostAddr, fwMux).ServeHTTP(w, r)
 			return
 		}
 		appHandler.ServeHTTP(w, r)
@@ -381,7 +388,9 @@ func registerFrameworkAPI(mux *http.ServeMux, meta Meta, actx *Context) {
 	})
 }
 
-func secureLoopbackMiddleware(expectedHost string, next http.Handler) http.Handler {
+// SecureLoopbackMiddleware enforces X-Content-Type-Options, expected Host, and same-origin
+// checks for state-mutating requests on loopback HTTP servers.
+func SecureLoopbackMiddleware(expectedHost string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if expectedHost != "" && r.Host != expectedHost {

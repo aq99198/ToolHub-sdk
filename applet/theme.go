@@ -1,5 +1,10 @@
 package applet
 
+// ThemeCSS returns the built-in ToolHub light/neutral CSS variables stylesheet served at /_framework/theme.css.
+func ThemeCSS() string {
+	return frameworkThemeCSS
+}
+
 const frameworkThemeCSS = `:root {
   --th-bg: #f8fafc;
   --th-surface: #ffffff;
