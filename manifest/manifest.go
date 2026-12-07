@@ -50,6 +50,8 @@ type Manifest struct {
 	Notes     string       `json:"notes,omitempty"`
 	Changelog string       `json:"changelog,omitempty"`
 	Author           string       `json:"author,omitempty"`
+	Visibility       string       `json:"visibility,omitempty"`     // optional: "restricted" | "confidential" | "public"
+	RequireReview    bool         `json:"require_review,omitempty"` // optional: force manual admin approval
 	RequiredRuntimes []string     `json:"required_runtimes,omitempty"`
 	Window           WindowConfig `json:"window,omitempty"`
 	Go        GoConfig     `json:"go,omitempty"`
@@ -93,6 +95,7 @@ func (m *Manifest) Normalize() {
 	m.ID = strings.ToLower(strings.TrimSpace(m.ID))
 	m.Name = strings.TrimSpace(m.Name)
 	m.Version = strings.TrimSpace(m.Version)
+	m.Visibility = strings.ToLower(strings.TrimSpace(m.Visibility))
 	if strings.TrimSpace(m.Category) == "" {
 		m.Category = "通用工具"
 	}
@@ -126,7 +129,32 @@ func (m *Manifest) Validate() error {
 	if m.Version == "" || len(m.Version) > 32 || strings.ContainsAny(m.Version, "/\\ \t\r\n") {
 		return fmt.Errorf("无效的版本号 %q（示例: 1.0.0）", m.Version)
 	}
+	if m.Visibility != "" && !IsValidVisibility(m.Visibility) {
+		return fmt.Errorf("无效的 visibility %q（可选: restricted / confidential / public）", m.Visibility)
+	}
 	return nil
+}
+
+// IsValidVisibility reports whether v is a supported ToolHub visibility tier.
+func IsValidVisibility(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "restricted", "confidential", "public":
+		return true
+	default:
+		return false
+	}
+}
+
+// EffectiveVisibility returns the effective requested visibility, automatically
+// promoting to "confidential" when tags include "高密级" or "confidential".
+func (m *Manifest) EffectiveVisibility() string {
+	for _, tag := range m.Tags {
+		low := strings.ToLower(strings.TrimSpace(tag))
+		if low == "高密级" || low == "confidential" {
+			return "confidential"
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(m.Visibility))
 }
 
 func ValidateID(id string) bool {

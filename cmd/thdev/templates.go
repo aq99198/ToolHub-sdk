@@ -35,7 +35,7 @@ func scaffoldProject(dir string, m *manifest.Manifest) error {
 
 	data := tmplData{
 		SDKModule: sdkModulePath,
-		SDKVer:    "v0.2.1",
+		SDKVer:    "v0.2.2",
 		Module:    m.ID,
 		ID:        m.ID,
 		Name:      m.Name,

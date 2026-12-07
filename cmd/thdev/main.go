@@ -370,6 +370,12 @@ func runCheck(args []string) error {
 		return err
 	}
 	fmt.Printf("✓ 清单校验通过: %s (%s) v%s [%s]\n", m.Name, m.ID, m.Version, m.Type)
+	if effVis := m.EffectiveVisibility(); effVis != "" {
+		fmt.Printf("  申报密级: %s\n", formatVisibilityLabel(effVis))
+	}
+	if m.RequireReview {
+		fmt.Printf("  发布模式: 主动申请管理员人工审批\n")
+	}
 
 	if *offline {
 		return nil
@@ -420,6 +426,19 @@ func runBuild(args []string) error {
 	return nil
 }
 
+func formatVisibilityLabel(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "confidential":
+		return "高密级 (confidential)"
+	case "public":
+		return "公开 (public)"
+	case "restricted":
+		return "受限 (restricted)"
+	default:
+		return "默认 (由网关策略或既有设置决定)"
+	}
+}
+
 func runPublish(args []string) error {
 	fs := flag.NewFlagSet("publish", flag.ExitOnError)
 	dir := fs.String("dir", ".", "项目目录")
@@ -427,6 +446,9 @@ func runPublish(args []string) error {
 	gateway := fs.String("gateway", "", "覆盖网关地址")
 	token := fs.String("token", "", "覆盖授权码")
 	changelog := fs.String("changelog", "", "覆盖本次发布的更新说明")
+	visibility := fs.String("visibility", "", "指定工具密级 (restricted / confidential / public)")
+	confidential := fs.Bool("confidential", false, "快捷标记为高密级工具（等同 --visibility confidential）")
+	review := fs.Bool("review", false, "主动进入管理员人工审批队列并在审批时定级")
 	skipCheck := fs.Bool("skip-version-check", false, "跳过云端版本递增预检")
 	_ = fs.Parse(args)
 
@@ -438,6 +460,19 @@ func runPublish(args []string) error {
 	if strings.TrimSpace(*changelog) != "" {
 		m.Changelog = strings.TrimSpace(*changelog)
 	}
+
+	reqVis := m.EffectiveVisibility()
+	if strings.TrimSpace(*visibility) != "" {
+		v := strings.ToLower(strings.TrimSpace(*visibility))
+		if !manifest.IsValidVisibility(v) {
+			return fmt.Errorf("无效的 --visibility 参数 %q（可选: restricted / confidential / public）", *visibility)
+		}
+		reqVis = v
+	}
+	if *confidential {
+		reqVis = "confidential"
+	}
+	reqReview := m.RequireReview || *review
 
 	cli, p, err := resolveClient(*profile, *gateway, *token)
 	if err != nil {
@@ -463,6 +498,12 @@ func runPublish(args []string) error {
 	}
 
 	fmt.Printf("正在发布 %s (%s) v%s 至 %s ...\n", m.Name, m.ID, m.Version, p.GatewayURL)
+	if reqVis != "" {
+		fmt.Printf("  申报密级: %s\n", formatVisibilityLabel(reqVis))
+	}
+	if reqReview {
+		fmt.Printf("  发布模式: 主动送审（等待管理员审批并定级）\n")
+	}
 	lastPct := -1
 	commitResp, err := cli.Publish(ctx, client.PrepareRequest{
 		ID:               m.ID,
@@ -474,6 +515,8 @@ func runPublish(args []string) error {
 		Notes:            m.Notes,
 		Changelog:        m.Changelog,
 		Author:           m.Author,
+		Visibility:       reqVis,
+		RequireReview:    reqReview,
 		PackageType:      res.PackageType,
 		Compressed:       res.Compressed,
 		Entry:            res.Entry,
@@ -496,10 +539,14 @@ func runPublish(args []string) error {
 		return err
 	}
 
+	visInfo := ""
+	if commitResp.Visibility != "" {
+		visInfo = "，密级: " + formatVisibilityLabel(commitResp.Visibility)
+	}
 	if commitResp.Status == "approved" {
-		fmt.Printf("✓ 发布成功（已自动审批上线）！工单: %s\n", commitResp.SubmissionID)
+		fmt.Printf("✓ 发布成功（已自动审批上线%s）！工单: %s\n", visInfo, commitResp.SubmissionID)
 	} else {
-		fmt.Printf("⏳ 已上传并进入管理员审批队列！工单: %s\n", commitResp.SubmissionID)
+		fmt.Printf("⏳ 已上传并进入管理员审批队列（%s）！工单: %s\n", strings.TrimPrefix(visInfo, "，"), commitResp.SubmissionID)
 	}
 	if commitResp.Message != "" {
 		fmt.Println(" ", commitResp.Message)

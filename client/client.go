@@ -91,6 +91,8 @@ type PrepareRequest struct {
 	Notes            string   `json:"notes,omitempty"`
 	Changelog        string   `json:"changelog,omitempty"`
 	Author           string   `json:"author,omitempty"`
+	Visibility       string   `json:"visibility,omitempty"`
+	RequireReview    bool     `json:"require_review,omitempty"`
 	PackageType      string   `json:"package_type,omitempty"`
 	Compressed       string   `json:"compressed,omitempty"`
 	Entry            string   `json:"entry,omitempty"`
@@ -106,6 +108,8 @@ type PrepareResponse struct {
 	SubmissionID       string `json:"submission_id"`
 	UploadURL          string `json:"upload_url"`
 	CommitURL          string `json:"commit_url"`
+	Visibility         string `json:"visibility,omitempty"`
+	RequireReview      bool   `json:"require_review,omitempty"`
 	AutoApprovePublish bool   `json:"auto_approve_publish"`
 	MaxBytes           int64  `json:"max_bytes"`
 }
@@ -114,6 +118,7 @@ type CommitResponse struct {
 	OK           bool           `json:"ok"`
 	Status       string         `json:"status"` // approved | pending
 	AutoApproved bool           `json:"auto_approved"`
+	Visibility   string         `json:"visibility,omitempty"`
 	SubmissionID string         `json:"submission_id"`
 	Message      string         `json:"message"`
 	Tool         map[string]any `json:"tool,omitempty"`
