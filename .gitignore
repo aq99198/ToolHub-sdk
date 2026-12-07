@@ -1,0 +1,6 @@
+/dist/
+*.exe
+*.syso
+*.log
+.DS_Store
+Thumbs.db

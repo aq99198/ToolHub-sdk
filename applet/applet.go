@@ -1,0 +1,399 @@
+package applet
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/aq99198/ToolHub-sdk/buildinfo"
+)
+
+// Meta describes a ToolHub applet (window defaults and metadata).
+type Meta struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Version         string   `json:"version"`
+	Category        string   `json:"category,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	Summary         string   `json:"summary,omitempty"`
+	Author          string   `json:"author,omitempty"`
+	Mode            string   `json:"mode,omitempty"` // "web" or "native"
+	Width           int      `json:"width,omitempty"`
+	Height          int      `json:"height,omitempty"`
+	MinWidth        int      `json:"min_width,omitempty"`
+	MinHeight       int      `json:"min_height,omitempty"`
+	BackgroundColor string   `json:"background_color,omitempty"`
+	SingleInstance  bool     `json:"single_instance,omitempty"`
+}
+
+func (m Meta) normalized() Meta {
+	if m.Category == "" {
+		m.Category = "通用工具"
+	}
+	if m.Version == "" {
+		m.Version = "0.1.0"
+	}
+	if m.Width <= 0 {
+		m.Width = 1040
+	}
+	if m.Height <= 0 {
+		m.Height = 720
+	}
+	if m.MinWidth <= 0 {
+		m.MinWidth = 760
+	}
+	if m.MinHeight <= 0 {
+		m.MinHeight = 560
+	}
+	return m
+}
+
+// Applet is the base contract implemented by every Go+MyGo tool built with ToolHub SDK.
+type Applet interface {
+	Meta() Meta
+	Init(ctx *Context) error
+	Close() error
+}
+
+// WebApplet renders its UI using embedded HTML/CSS/JS served over the SDK's
+// secure loopback HTTP server inside MyGo WebView2 (and supports -web browser mode).
+type WebApplet interface {
+	Applet
+	Assets() fs.FS
+	RegisterRoutes(mux *http.ServeMux)
+}
+
+// HandlerProvider is an optional interface for web applets that need full control
+// over their HTTP handler (e.g., custom CSRF/CSP/SSE handling).
+type HandlerProvider interface {
+	Applet
+	HTTPHandler(origin string) (http.Handler, error)
+}
+
+// WindowCustomizer allows an applet to customize its MyGo window (e.g., download dialogs or OnClose guards).
+type WindowCustomizer interface {
+	ConfigureWindow(w *mygo.Window)
+}
+
+// NativeApplet renders its UI directly on the GPU using github.com/egoist/mygo/ui.
+type NativeApplet interface {
+	Applet
+	View(c *ui.Context)
+}
+
+// Context provides host capabilities and an isolated DataDir to the applet.
+type Context struct {
+	AppletID   string
+	DataDir    string
+	Standalone bool
+	BaseURL    string
+
+	mu        sync.RWMutex
+	win       *mygo.Window
+	statusFn  func(msg string, isErr bool)
+	logLogger *log.Logger
+}
+
+func NewContext(id, dataDir string, standalone bool) *Context {
+	_ = os.MkdirAll(dataDir, 0o755)
+	return &Context{
+		AppletID:   id,
+		DataDir:    dataDir,
+		Standalone: standalone,
+		logLogger:  log.New(os.Stderr, fmt.Sprintf("[%s] ", id), log.LstdFlags),
+	}
+}
+
+func (c *Context) AttachWindow(w *mygo.Window) {
+	c.mu.Lock()
+	c.win = w
+	c.mu.Unlock()
+}
+
+func (c *Context) SetStatusHandler(fn func(msg string, isErr bool)) {
+	c.mu.Lock()
+	c.statusFn = fn
+	c.mu.Unlock()
+}
+
+// UpdateUI safely schedules a state mutation and redraw on the MyGo UI thread.
+func (c *Context) UpdateUI(fn func()) {
+	c.mu.RLock()
+	w := c.win
+	c.mu.RUnlock()
+	if w != nil {
+		w.Update(fn)
+		return
+	}
+	fn()
+}
+
+func (c *Context) Notify(msg string, isErr bool) {
+	c.mu.RLock()
+	fn := c.statusFn
+	c.mu.RUnlock()
+	if fn != nil {
+		fn(msg, isErr)
+		return
+	}
+	if isErr {
+		c.logLogger.Printf("ERROR: %s", msg)
+	} else {
+		c.logLogger.Printf("%s", msg)
+	}
+}
+
+func (c *Context) Logf(format string, args ...any) {
+	c.logLogger.Printf(format, args...)
+}
+
+func (c *Context) OpenPath(path string) error {
+	return mygo.Shell.OpenPath(path)
+}
+
+func (c *Context) SaveJSON(filename string, v any) error {
+	if err := os.MkdirAll(c.DataDir, 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(c.DataDir, filename)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func (c *Context) LoadJSON(filename string, dst any) error {
+	p := filepath.Join(c.DataDir, filename)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dst)
+}
+
+type StandaloneOptions struct {
+	Version string
+	IconPNG []byte
+}
+
+// RunStandalone launches a single Applet as an independent Windows executable.
+// Automatically provides:
+//   - -version / -json flags (works even with -H=windowsgui)
+//   - -web / -listen / -data CLI flags for browser debugging
+//   - Single-instance lock + second-instance window focus
+//   - Secure 127.0.0.1 loopback HTTP server with /_framework/theme.css & /_framework/info
+func RunStandalone(app Applet, opts StandaloneOptions) error {
+	meta := app.Meta().normalized()
+	if opts.Version != "" {
+		meta.Version = opts.Version
+	} else if buildinfo.Version != "" && buildinfo.Version != "0.1.0" {
+		meta.Version = buildinfo.Version
+	}
+	if buildinfo.HandleVersionFlag(meta.ID, meta.Name, meta.Version) {
+		return nil
+	}
+
+	webMode := flag.Bool("web", false, "仅启动本机浏览器调试服务（不弹桌面窗口）")
+	listenAddr := flag.String("listen", "127.0.0.1:0", "Web 模式监听地址（仅允许回环地址）")
+	dataFlag := flag.String("data", "", "本地数据目录（默认在程序同级 data/<id>）")
+	flag.Parse()
+
+	exePath, _ := os.Executable()
+	dataDir := strings.TrimSpace(*dataFlag)
+	if dataDir == "" {
+		dataDir = filepath.Join(filepath.Dir(exePath), "data", meta.ID)
+	}
+	actx := NewContext(meta.ID, dataDir, true)
+
+	webApp, isWeb := app.(WebApplet)
+	handlerApp, isHandler := app.(HandlerProvider)
+	nativeApp, isNative := app.(NativeApplet)
+	usesWeb := isWeb || isHandler
+	if !usesWeb && !isNative {
+		return fmt.Errorf("applet %q 必须实现 WebApplet、HandlerProvider 或 NativeApplet 接口", meta.ID)
+	}
+
+	if err := app.Init(actx); err != nil {
+		return fmt.Errorf("初始化失败: %w", err)
+	}
+	defer func() { _ = app.Close() }()
+
+	var server *http.Server
+	var appURL string
+	if usesWeb {
+		var err error
+		server, appURL, err = startAppletWebServer(webApp, handlerApp, *listenAddr, meta, actx)
+		if err != nil {
+			return err
+		}
+		defer server.Close()
+		actx.BaseURL = appURL
+
+		if *webMode {
+			fmt.Printf("[%s v%s] 浏览器调试地址: %s\n", meta.Name, meta.Version, appURL)
+			sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			<-sigCtx.Done()
+			return nil
+		}
+	} else if *webMode {
+		return errors.New("当前小程序为纯 Native UI 形态，不支持 -web 浏览器模式")
+	}
+
+	mygo.App.SetName(meta.ID)
+	mygo.App.SetVersion(meta.Version)
+	if meta.SingleInstance {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return nil
+		}
+	}
+	if usesWeb && !mygo.WebViewAvailable() {
+		return errors.New("缺少 Microsoft Edge WebView2 Runtime，请安装后重试")
+	}
+
+	var win *mygo.Window
+	mygo.App.OnSecondInstance(func([]string, string) {
+		if win != nil {
+			win.Restore()
+			win.Show()
+			win.Focus()
+		}
+	})
+
+	mygo.App.WhenReady(func() {
+		wopts := mygo.WindowOptions{
+			Title:           fmt.Sprintf("%s v%s", meta.Name, meta.Version),
+			Width:           meta.Width,
+			Height:          meta.Height,
+			MinWidth:        meta.MinWidth,
+			MinHeight:       meta.MinHeight,
+			BackgroundColor: meta.BackgroundColor,
+			StateKey:        "applet-" + meta.ID,
+		}
+		if usesWeb {
+			wopts.URL = appURL
+		} else {
+			wopts.Content = ui.View(nativeApp.View)
+		}
+		win = mygo.NewWindow(wopts)
+		if len(opts.IconPNG) > 0 {
+			_ = win.SetIcon(opts.IconPNG)
+		}
+		actx.AttachWindow(win)
+		if customizer, ok := app.(WindowCustomizer); ok {
+			customizer.ConfigureWindow(win)
+		}
+		win.OnClosed(mygo.App.Quit)
+	})
+
+	return mygo.App.Run()
+}
+
+func startAppletWebServer(webApp WebApplet, handlerApp HandlerProvider, listenAddr string, meta Meta, actx *Context) (*http.Server, string, error) {
+	ln, err := net.Listen("tcp4", listenAddr)
+	if err != nil {
+		return nil, "", fmt.Errorf("监听 %s 失败: %w", listenAddr, err)
+	}
+	if !ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		ln.Close()
+		return nil, "", errors.New("安全限制：仅允许监听本机回环地址 (127.0.0.1)")
+	}
+
+	hostAddr := ln.Addr().String()
+	origin := "http://" + hostAddr
+
+	fwMux := http.NewServeMux()
+	registerFrameworkAPI(fwMux, meta, actx)
+
+	var appHandler http.Handler
+	if handlerApp != nil {
+		h, err := handlerApp.HTTPHandler(origin)
+		if err != nil {
+			ln.Close()
+			return nil, "", fmt.Errorf("初始化 HTTP 处理器失败: %w", err)
+		}
+		appHandler = h
+	} else {
+		mux := http.NewServeMux()
+		webApp.RegisterRoutes(mux)
+		if assetsFS := webApp.Assets(); assetsFS != nil {
+			mux.Handle("/", http.FileServer(http.FS(assetsFS)))
+		}
+		appHandler = secureLoopbackMiddleware(hostAddr, mux)
+	}
+
+	rootHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/_framework/") {
+			secureLoopbackMiddleware(hostAddr, fwMux).ServeHTTP(w, r)
+			return
+		}
+		appHandler.ServeHTTP(w, r)
+	})
+
+	srv := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
+		Handler:           rootHandler,
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			actx.Logf("http server error: %v", err)
+		}
+	}()
+	return srv, origin + "/", nil
+}
+
+func registerFrameworkAPI(mux *http.ServeMux, meta Meta, actx *Context) {
+	mux.HandleFunc("/_framework/theme.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(frameworkThemeCSS))
+	})
+
+	mux.HandleFunc("/_framework/info", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"meta":       meta,
+			"build":      buildinfo.Current(meta.ID, meta.Name, meta.Version),
+			"standalone": actx.Standalone,
+			"data_dir":   actx.DataDir,
+		})
+	})
+}
+
+func secureLoopbackMiddleware(expectedHost string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if expectedHost != "" && r.Host != expectedHost {
+			http.Error(w, "invalid host", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+				http.Error(w, "invalid origin", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}

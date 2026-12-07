@@ -1,0 +1,58 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/aq99198/ToolHub-sdk/manifest"
+)
+
+func TestScaffoldAndBuildWebProject(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "web-ble-demo")
+	m := &manifest.Manifest{
+		Type:     "web",
+		ID:       "web-ble-demo",
+		Name:     "BLE 网页测试工具",
+		Version:  "1.0.0",
+		Category: "蓝牙测试",
+		Summary:  "纯前端测试工具",
+	}
+	if err := scaffoldProject(dir, m); err != nil {
+		t.Fatalf("scaffoldProject web failed: %v", err)
+	}
+	loaded, err := manifest.Load(dir)
+	if err != nil {
+		t.Fatalf("manifest.Load failed: %v", err)
+	}
+	res, err := buildProject(dir, loaded)
+	if err != nil {
+		t.Fatalf("buildProject web failed: %v", err)
+	}
+	if res.PackageType != "web" || res.Entry != "index.html" || len(res.RawSHA256) != 64 {
+		t.Fatalf("unexpected web build result: %+v", res)
+	}
+	if _, err := os.Stat(res.UploadFile); err != nil {
+		t.Fatalf("upload zip missing: %v", err)
+	}
+}
+
+func TestScaffoldGoWebProjectFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "uart-demo")
+	m := &manifest.Manifest{
+		Type:     "go-web",
+		ID:       "uart-demo",
+		Name:     "串口工具",
+		Version:  "0.1.0",
+		Category: "日志调试",
+		Summary:  "测试",
+	}
+	if err := scaffoldProject(dir, m); err != nil {
+		t.Fatalf("scaffoldProject go-web failed: %v", err)
+	}
+	for _, rel := range []string{"toolhub.json", "go.mod", "main.go", "web/index.html", "AGENTS.md"} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("expected file %s missing: %v", rel, err)
+		}
+	}
+}

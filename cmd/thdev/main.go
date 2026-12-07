@@ -1,0 +1,507 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/aq99198/ToolHub-sdk/buildinfo"
+	"github.com/aq99198/ToolHub-sdk/client"
+	"github.com/aq99198/ToolHub-sdk/credentials"
+	"github.com/aq99198/ToolHub-sdk/manifest"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(0)
+	}
+	sub := strings.ToLower(strings.TrimSpace(os.Args[1]))
+	args := os.Args[2:]
+
+	var err error
+	switch sub {
+	case "init":
+		err = runInit(args)
+	case "auth":
+		err = runAuth(args)
+	case "whoami":
+		err = runWhoami(args)
+	case "list":
+		err = runList(args)
+	case "dev":
+		err = runDev(args)
+	case "check":
+		err = runCheck(args)
+	case "build":
+		err = runBuild(args)
+	case "publish":
+		err = runPublish(args)
+	case "version", "-version", "--version", "-v":
+		fmt.Print(buildinfo.Current("thdev", "ToolHub 开发者脚手架", buildinfo.Version).FormatText())
+		return
+	case "help", "-h", "--help":
+		printUsage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "未知子命令: %s\n\n", sub)
+		printUsage()
+		os.Exit(1)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "错误: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Print(`thdev - ToolHub 开发者脚手架 CLI
+
+用法:
+  thdev init      初始化新工具项目（支持 go-web / go-native / web）
+  thdev auth      配置或查看本机开发者授权码（也可在 PC 端一键写入）
+  thdev whoami    验证授权码并查看当前开发者身份与审核策略
+  thdev list      查看我有权维护的云端工具与当前版本
+  thdev dev       启动本地开发调试服务
+  thdev check     发版前体检（校验 toolhub.json 与云端版本递增）
+  thdev build     编译打包工具（Go 自动注入 PE 版本号与 gzip 压缩；Web 自动打包）
+  thdev publish   一键校验、构建并流式发布到云端
+  thdev version   查看脚手架版本信息
+`)
+}
+
+func promptLine(r *bufio.Reader, label, def string) string {
+	if def != "" {
+		fmt.Printf("%s [%s]: ", label, def)
+	} else {
+		fmt.Printf("%s: ", label)
+	}
+	line, _ := r.ReadString('\n')
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return def
+	}
+	return line
+}
+
+func runInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	typ := fs.String("type", "", "项目形态: go-web | go-native | web")
+	id := fs.String("id", "", "工具唯一 ID（小写字母/数字/连字符，如 uart-sniffer）")
+	name := fs.String("name", "", "工具显示名称")
+	category := fs.String("category", "通用工具", "工具分类")
+	summary := fs.String("summary", "", "一句话功能简介")
+	author := fs.String("author", "", "作者署名")
+	dir := fs.String("dir", "", "输出目录（默认使用工具 ID）")
+	_ = fs.Parse(args)
+
+	reader := bufio.NewReader(os.Stdin)
+	if strings.TrimSpace(*typ) == "" {
+		*typ = promptLine(reader, "项目形态 (go-web / go-native / web)", "go-web")
+	}
+	if strings.TrimSpace(*id) == "" {
+		*id = promptLine(reader, "工具 ID (小写字母/数字/连字符)", "my-tool")
+	}
+	if strings.TrimSpace(*name) == "" {
+		*name = promptLine(reader, "工具名称", *id)
+	}
+	if strings.TrimSpace(*summary) == "" {
+		*summary = "基于 ToolHub SDK 开发的上位机工具"
+	}
+
+	m := &manifest.Manifest{
+		Schema:    1,
+		Type:      *typ,
+		ID:        *id,
+		Name:      *name,
+		Version:   "0.1.0",
+		Category:  *category,
+		Summary:   *summary,
+		Changelog: "初始版本",
+		Author:    *author,
+	}
+	m.Normalize()
+	if err := m.Validate(); err != nil {
+		return err
+	}
+
+	outDir := strings.TrimSpace(*dir)
+	if outDir == "" {
+		outDir = m.ID
+	}
+	if err := scaffoldProject(outDir, m); err != nil {
+		return err
+	}
+
+	fmt.Printf("\n已创建 %s 项目: %s\n", m.Type, outDir)
+	fmt.Println("下一步：")
+	fmt.Printf("  cd %s\n", outDir)
+	if m.Type == "go-web" || m.Type == "go-native" {
+		fmt.Println("  go mod tidy")
+	}
+	fmt.Println("  thdev dev       # 本地调试")
+	fmt.Println("  thdev publish   # 编译并发布到云端")
+	return nil
+}
+
+func runAuth(args []string) error {
+	fs := flag.NewFlagSet("auth", flag.ExitOnError)
+	gateway := fs.String("gateway", "", "云端网关地址（如 https://your-hub.example.com）")
+	token := fs.String("token", "", "在 PC 端开发者模式申请的授权码（thdev_xxx）")
+	profile := fs.String("profile", credentials.DefaultProfile, "凭证配置档名称")
+	clear := fs.Bool("clear", false, "清除本机保存的授权码")
+	_ = fs.Parse(args)
+
+	credPath, err := credentials.DefaultPath()
+	if err != nil {
+		return err
+	}
+
+	if *clear {
+		if err := credentials.DeleteProfile(credPath, *profile); err != nil {
+			return err
+		}
+		fmt.Printf("已清除配置档 %q 的授权码 (%s)\n", *profile, credPath)
+		return nil
+	}
+
+	if strings.TrimSpace(*gateway) == "" && strings.TrimSpace(*token) == "" {
+		p, src, err := credentials.Resolve(*profile, "", "")
+		if err != nil {
+			return err
+		}
+		masked := p.Token
+		if len(masked) > 12 {
+			masked = masked[:12] + "..."
+		}
+		fmt.Printf("配置来源: %s (%s)\n", src, credPath)
+		fmt.Printf("网关地址: %s\n", p.GatewayURL)
+		fmt.Printf("授权码:   %s\n", masked)
+		return nil
+	}
+
+	if strings.TrimSpace(*gateway) == "" || strings.TrimSpace(*token) == "" {
+		return fmt.Errorf("请同时提供 --gateway 与 --token")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(*token), "thdev_") {
+		return fmt.Errorf("授权码格式无效：需以 thdev_ 开头")
+	}
+
+	// Verify token before saving
+	cli := client.New(*gateway, *token)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	who, err := cli.Whoami(ctx)
+	if err != nil {
+		return fmt.Errorf("授权码校验失败: %w", err)
+	}
+
+	if err := credentials.SaveProfile(credPath, *profile, credentials.Profile{
+		GatewayURL: *gateway,
+		Token:      *token,
+	}); err != nil {
+		return err
+	}
+	fmt.Printf("授权码已验证并保存至 %s\n", credPath)
+	fmt.Printf("当前开发者: %s (%s) · Token: %s\n", who.User.DisplayName, who.User.Username, who.Token.Name)
+	return nil
+}
+
+func resolveClient(profile, gateway, token string) (*client.Client, credentials.Profile, error) {
+	p, _, err := credentials.Resolve(profile, gateway, token)
+	if err != nil {
+		return nil, p, err
+	}
+	return client.New(p.GatewayURL, p.Token), p, nil
+}
+
+func runWhoami(args []string) error {
+	fs := flag.NewFlagSet("whoami", flag.ExitOnError)
+	profile := fs.String("profile", credentials.DefaultProfile, "凭证配置档")
+	gateway := fs.String("gateway", "", "覆盖网关地址")
+	token := fs.String("token", "", "覆盖授权码")
+	_ = fs.Parse(args)
+
+	cli, p, err := resolveClient(*profile, *gateway, *token)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	who, err := cli.Whoami(ctx)
+	if err != nil {
+		return err
+	}
+
+	mode := "免审直发（默认自动通过）"
+	if !who.Policy.AutoApprovePublish {
+		mode = "人工审批（提交后等待管理员通过）"
+	}
+	fmt.Printf("网关地址: %s\n", p.GatewayURL)
+	fmt.Printf("开发者:   %s (%s)\n", who.User.DisplayName, who.User.Username)
+	fmt.Printf("授权码:   %s (%s)\n", who.Token.Name, who.Token.Prefix)
+	if who.Token.ExpiresAt != "" {
+		fmt.Printf("到期时间: %s\n", who.Token.ExpiresAt)
+	}
+	fmt.Printf("发布策略: %s · 单包上限 %d MB\n", mode, who.Policy.MaxPackageMB)
+	fmt.Printf("维护工具: %d 个\n", len(who.OwnedTools))
+	return nil
+}
+
+func runList(args []string) error {
+	fs := flag.NewFlagSet("list", flag.ExitOnError)
+	profile := fs.String("profile", credentials.DefaultProfile, "凭证配置档")
+	gateway := fs.String("gateway", "", "覆盖网关地址")
+	token := fs.String("token", "", "覆盖授权码")
+	_ = fs.Parse(args)
+
+	cli, _, err := resolveClient(*profile, *gateway, *token)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tools, err := cli.ListTools(ctx)
+	if err != nil {
+		return err
+	}
+	if len(tools) == 0 {
+		fmt.Println("当前账号名下尚未发布工具。")
+		return nil
+	}
+	for _, t := range tools {
+		fmt.Printf("%-24s  v%-10s  [%-4s]  %-10s  %s\n", t.ID, t.Version, t.PackageType, t.Role, t.Name)
+	}
+	return nil
+}
+
+func runDev(args []string) error {
+	fs := flag.NewFlagSet("dev", flag.ExitOnError)
+	dir := fs.String("dir", ".", "项目目录")
+	desktop := fs.Bool("desktop", false, "Go 项目启动桌面窗口（默认 -web 浏览器模式）")
+	listen := fs.String("listen", "127.0.0.1:18088", "本地监听地址")
+	_ = fs.Parse(args)
+
+	absDir, _ := filepath.Abs(*dir)
+	m, err := manifest.Load(absDir)
+	if err != nil {
+		return err
+	}
+
+	switch m.Type {
+	case "go-web", "go-native":
+		goArgs := []string{"run", m.Go.MainPkg}
+		if m.Type == "go-web" && !*desktop {
+			goArgs = append(goArgs, "-web", "-listen", *listen)
+		}
+		cmd := exec.Command("go", goArgs...)
+		cmd.Dir = absDir
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		cmd.Stdin = os.Stdin
+		return cmd.Run()
+
+	case "web":
+		root := filepath.Join(absDir, filepath.FromSlash(m.Web.Dir))
+		entry := strings.TrimLeft(filepath.ToSlash(m.Web.Entry), "/")
+		ln, err := net.Listen("tcp4", *listen)
+		if err != nil {
+			return err
+		}
+		if !ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
+			ln.Close()
+			return fmt.Errorf("安全限制：仅允许监听 127.0.0.1 回环地址")
+		}
+		fsHandler := http.FileServer(http.Dir(root))
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			switch strings.ToLower(filepath.Ext(r.URL.Path)) {
+			case ".js", ".mjs":
+				w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+			case ".css":
+				w.Header().Set("Content-Type", "text/css; charset=utf-8")
+			case ".html", ".htm":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			case ".wasm":
+				w.Header().Set("Content-Type", "application/wasm")
+			case ".svg":
+				w.Header().Set("Content-Type", "image/svg+xml")
+			}
+			fsHandler.ServeHTTP(w, r)
+		})
+		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		url := fmt.Sprintf("http://%s/%s", ln.Addr().String(), entry)
+		fmt.Printf("[%s v%s] 本地 Web 调试地址 (W3C Secure Context): %s\n按 Ctrl+C 停止\n", m.Name, m.Version, url)
+		go func() { _ = srv.Serve(ln) }()
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		<-sigCtx.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return srv.Shutdown(ctx)
+
+	default:
+		return fmt.Errorf("type=%s 暂不支持 thdev dev，请直接运行 thdev build / publish", m.Type)
+	}
+}
+
+func runCheck(args []string) error {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	dir := fs.String("dir", ".", "项目目录")
+	profile := fs.String("profile", credentials.DefaultProfile, "凭证配置档")
+	gateway := fs.String("gateway", "", "覆盖网关地址")
+	token := fs.String("token", "", "覆盖授权码")
+	offline := fs.Bool("offline", false, "仅校验本地清单，不联网核对版本")
+	_ = fs.Parse(args)
+
+	absDir, _ := filepath.Abs(*dir)
+	m, err := manifest.Load(absDir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("✓ 清单校验通过: %s (%s) v%s [%s]\n", m.Name, m.ID, m.Version, m.Type)
+
+	if *offline {
+		return nil
+	}
+	cli, _, err := resolveClient(*profile, *gateway, *token)
+	if err != nil {
+		fmt.Printf("! 跳过联网检查: %v\n", err)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tools, err := cli.ListTools(ctx)
+	if err != nil {
+		return fmt.Errorf("联网核对版本失败: %w", err)
+	}
+	for _, rt := range tools {
+		if rt.ID == m.ID {
+			cmp := manifest.CompareVersion(m.Version, rt.Version)
+			if cmp <= 0 {
+				return fmt.Errorf("本地版本 v%s 不高于云端当前版本 v%s，请先更新 toolhub.json 的 version", m.Version, rt.Version)
+			}
+			fmt.Printf("✓ 版本递增检查通过: 云端 v%s -> 本地 v%s\n", rt.Version, m.Version)
+			return nil
+		}
+	}
+	fmt.Printf("✓ 首次发布新工具: %s v%s\n", m.ID, m.Version)
+	return nil
+}
+
+func runBuild(args []string) error {
+	fs := flag.NewFlagSet("build", flag.ExitOnError)
+	dir := fs.String("dir", ".", "项目目录")
+	_ = fs.Parse(args)
+
+	absDir, _ := filepath.Abs(*dir)
+	m, err := manifest.Load(absDir)
+	if err != nil {
+		return err
+	}
+	res, err := buildProject(absDir, m)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\n✓ 构建成功\n")
+	fmt.Printf("  上传产物: %s (%.2f MB)\n", res.UploadFile, float64(res.UploadSize)/1048576)
+	fmt.Printf("  形态/入口: %s / %s\n", res.PackageType, res.Entry)
+	fmt.Printf("  原始 SHA256: %s\n", res.RawSHA256)
+	return nil
+}
+
+func runPublish(args []string) error {
+	fs := flag.NewFlagSet("publish", flag.ExitOnError)
+	dir := fs.String("dir", ".", "项目目录")
+	profile := fs.String("profile", credentials.DefaultProfile, "凭证配置档")
+	gateway := fs.String("gateway", "", "覆盖网关地址")
+	token := fs.String("token", "", "覆盖授权码")
+	changelog := fs.String("changelog", "", "覆盖本次发布的更新说明")
+	skipCheck := fs.Bool("skip-version-check", false, "跳过云端版本递增预检")
+	_ = fs.Parse(args)
+
+	absDir, _ := filepath.Abs(*dir)
+	m, err := manifest.Load(absDir)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*changelog) != "" {
+		m.Changelog = strings.TrimSpace(*changelog)
+	}
+
+	cli, p, err := resolveClient(*profile, *gateway, *token)
+	if err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	if !*skipCheck {
+		tools, err := cli.ListTools(ctx)
+		if err != nil {
+			return fmt.Errorf("授权码验证失败: %w", err)
+		}
+		for _, rt := range tools {
+			if rt.ID == m.ID && manifest.CompareVersion(m.Version, rt.Version) <= 0 {
+				return fmt.Errorf("本地版本 v%s 不高于云端当前版本 v%s（如确需覆盖请传 --skip-version-check）", m.Version, rt.Version)
+			}
+		}
+	}
+
+	res, err := buildProject(absDir, m)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("正在发布 %s (%s) v%s 至 %s ...\n", m.Name, m.ID, m.Version, p.GatewayURL)
+	lastPct := -1
+	commitResp, err := cli.Publish(ctx, client.PrepareRequest{
+		ID:               m.ID,
+		Name:             m.Name,
+		Version:          m.Version,
+		Category:         m.Category,
+		Tags:             m.Tags,
+		Summary:          m.Summary,
+		Notes:            m.Notes,
+		Changelog:        m.Changelog,
+		Author:           m.Author,
+		PackageType:      res.PackageType,
+		Compressed:       res.Compressed,
+		Entry:            res.Entry,
+		RunAsAdmin:       m.Window.RunAsAdmin,
+		OriginalFilename: res.OriginalFilename,
+		RawSHA256:        res.RawSHA256,
+	}, res.UploadFile, func(sent, total int64) {
+		if total <= 0 {
+			return
+		}
+		pct := int(sent * 100 / total)
+		if pct != lastPct && (pct%10 == 0 || pct == 100) {
+			lastPct = pct
+			fmt.Printf("\r上传进度: %d%% (%.2f / %.2f MB)", pct, float64(sent)/1048576, float64(total)/1048576)
+		}
+	})
+	fmt.Println()
+	if err != nil {
+		return err
+	}
+
+	if commitResp.Status == "approved" {
+		fmt.Printf("✓ 发布成功（已自动审批上线）！工单: %s\n", commitResp.SubmissionID)
+	} else {
+		fmt.Printf("⏳ 已上传并进入管理员审批队列！工单: %s\n", commitResp.SubmissionID)
+	}
+	if commitResp.Message != "" {
+		fmt.Println(" ", commitResp.Message)
+	}
+	return nil
+}

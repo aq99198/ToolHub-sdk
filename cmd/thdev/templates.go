@@ -1,0 +1,390 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/template"
+
+	"github.com/aq99198/ToolHub-sdk/manifest"
+)
+
+const sdkModulePath = "github.com/aq99198/ToolHub-sdk"
+
+type tmplData struct {
+	SDKModule string
+	SDKVer    string
+	Module    string
+	ID        string
+	Name      string
+	Version   string
+	Category  string
+	Summary   string
+	Author    string
+	Type      string
+}
+
+func scaffoldProject(dir string, m *manifest.Manifest) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := manifest.Save(dir, m); err != nil {
+		return err
+	}
+
+	data := tmplData{
+		SDKModule: sdkModulePath,
+		SDKVer:    "v0.1.0",
+		Module:    m.ID,
+		ID:        m.ID,
+		Name:      m.Name,
+		Version:   m.Version,
+		Category:  m.Category,
+		Summary:   m.Summary,
+		Author:    m.Author,
+		Type:      m.Type,
+	}
+
+	files := map[string]string{
+		".gitignore": tmplGitignore,
+		"AGENTS.md":  tmplAgentsMD,
+	}
+
+	switch m.Type {
+	case "go-web":
+		files["go.mod"] = tmplGoMod
+		files["main.go"] = tmplGoWebMain
+		files["web/index.html"] = tmplGoWebHTML
+	case "go-native":
+		files["go.mod"] = tmplGoMod
+		files["main.go"] = tmplGoNativeMain
+	case "web":
+		files["index.html"] = tmplPureWebHTML
+		files["app.js"] = tmplPureWebJS
+		files["style.css"] = tmplPureWebCSS
+	default:
+		return fmt.Errorf("不支持的模板类型: %s", m.Type)
+	}
+
+	for rel, rawTmpl := range files {
+		dst := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		var out strings.Builder
+		t, err := template.New(rel).Delims("[[", "]]").Parse(rawTmpl)
+		if err != nil {
+			return fmt.Errorf("解析模板 %s 失败: %w", rel, err)
+		}
+		if err := t.Execute(&out, data); err != nil {
+			return fmt.Errorf("渲染模板 %s 失败: %w", rel, err)
+		}
+		if err := os.WriteFile(dst, []byte(out.String()), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const tmplGitignore = `/dist/
+*.exe
+*.syso
+*.log
+.DS_Store
+Thumbs.db
+`
+
+const tmplGoMod = `module [[.Module]]
+
+go 1.27.3
+
+require [[.SDKModule]] [[.SDKVer]]
+`
+
+const tmplGoWebMain = `package main
+
+import (
+	"embed"
+	"encoding/json"
+	"io/fs"
+	"log"
+	"net/http"
+	"time"
+
+	"[[.SDKModule]]/applet"
+)
+
+//go:embed web
+var webFS embed.FS
+
+type myApplet struct {
+	ctx *applet.Context
+}
+
+func (a *myApplet) Meta() applet.Meta {
+	return applet.Meta{
+		ID:             "[[.ID]]",
+		Name:           "[[.Name]]",
+		Version:        "[[.Version]]",
+		Category:       "[[.Category]]",
+		Summary:        "[[.Summary]]",
+		Author:         "[[.Author]]",
+		Mode:           "web",
+		Width:          1040,
+		Height:         720,
+		MinWidth:       760,
+		MinHeight:      560,
+		SingleInstance: true,
+	}
+}
+
+func (a *myApplet) Init(ctx *applet.Context) error {
+	a.ctx = ctx
+	return nil
+}
+
+func (a *myApplet) Close() error {
+	return nil
+}
+
+func (a *myApplet) Assets() fs.FS {
+	sub, _ := fs.Sub(webFS, "web")
+	return sub
+}
+
+func (a *myApplet) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":       true,
+			"app":      a.Meta().ID,
+			"version":  a.Meta().Version,
+			"data_dir": a.ctx.DataDir,
+			"time":     time.Now().Format(time.RFC3339),
+		})
+	})
+}
+
+func main() {
+	if err := applet.RunStandalone(&myApplet{}, applet.StandaloneOptions{}); err != nil {
+		log.Fatal(err)
+	}
+}
+`
+
+const tmplGoWebHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>[[.Name]]</title>
+  <link rel="stylesheet" href="/_framework/theme.css" />
+  <style>
+    body { padding: 24px; }
+    .card {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--th-surface);
+      border: 1px solid var(--th-border);
+      border-radius: var(--th-radius);
+      padding: 20px 24px;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .muted { color: var(--th-muted); font-size: 13px; margin-bottom: 16px; }
+    button {
+      background: var(--th-accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 16px;
+      cursor: pointer;
+      font-size: 13.5px;
+    }
+    button:hover { background: var(--th-accent-hover); }
+    pre {
+      margin-top: 14px;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px 14px;
+      border-radius: 8px;
+      overflow: auto;
+      font-size: 12.5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>[[.Name]]</h1>
+    <div class="muted">基于 ToolHub SDK（Go + MyGo WebView2）构建 · 工具 ID: <code>[[.ID]]</code></div>
+    <button id="btnPing">测试 Go 后端接口 (/api/ping)</button>
+    <pre id="out">点击上方按钮调用本地 Go 接口…</pre>
+  </div>
+  <script>
+    document.getElementById('btnPing').onclick = async () => {
+      const res = await fetch('/api/ping');
+      const data = await res.json();
+      document.getElementById('out').textContent = JSON.stringify(data, null, 2);
+    };
+  </script>
+</body>
+</html>
+`
+
+const tmplGoNativeMain = `package main
+
+import (
+	"fmt"
+	"log"
+
+	"github.com/egoist/mygo/ui"
+	"[[.SDKModule]]/applet"
+)
+
+type myNativeApplet struct {
+	ctx   *applet.Context
+	count int
+}
+
+func (a *myNativeApplet) Meta() applet.Meta {
+	return applet.Meta{
+		ID:             "[[.ID]]",
+		Name:           "[[.Name]]",
+		Version:        "[[.Version]]",
+		Category:       "[[.Category]]",
+		Summary:        "[[.Summary]]",
+		Author:         "[[.Author]]",
+		Mode:           "native",
+		Width:          840,
+		Height:         560,
+		SingleInstance: true,
+	}
+}
+
+func (a *myNativeApplet) Init(ctx *applet.Context) error {
+	a.ctx = ctx
+	return nil
+}
+
+func (a *myNativeApplet) Close() error {
+	return nil
+}
+
+func (a *myNativeApplet) View(c *ui.Context) {
+	c.Column(func() {
+		c.Text("[[.Name]]")
+		c.Text(fmt.Sprintf("当前计数: %d", a.count))
+		if c.Button("点击 +1") {
+			a.count++
+		}
+	})
+}
+
+func main() {
+	if err := applet.RunStandalone(&myNativeApplet{}, applet.StandaloneOptions{}); err != nil {
+		log.Fatal(err)
+	}
+}
+`
+
+const tmplPureWebHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>[[.Name]]</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <main class="panel">
+    <h1>[[.Name]]</h1>
+    <p class="desc">[[.Summary]]</p>
+    <div class="meta">
+      ToolHub 本地 Web 工具（自动运行在 <code>127.0.0.1</code> 安全上下文，原生支持 WebSerial / WebBluetooth）
+    </div>
+    <div class="actions">
+      <button id="btnCheckCaps">检测浏览器硬件能力</button>
+    </div>
+    <pre id="output">准备就绪…</pre>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
+`
+
+const tmplPureWebJS = `const out = document.getElementById('output');
+document.getElementById('btnCheckCaps').addEventListener('click', () => {
+  const info = {
+    origin: window.location.origin,
+    secureContext: window.isSecureContext,
+    webSerial: 'serial' in navigator,
+    webBluetooth: 'bluetooth' in navigator,
+    webUSB: 'usb' in navigator,
+    time: new Date().toLocaleString()
+  };
+  out.textContent = JSON.stringify(info, null, 2);
+});
+`
+
+const tmplPureWebCSS = `* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 28px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+.panel {
+  max-width: 720px;
+  margin: 0 auto;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 24px;
+}
+h1 { margin: 0 0 6px; font-size: 20px; }
+.desc { margin: 0 0 12px; color: #475569; font-size: 13.5px; }
+.meta {
+  background: #eff6ff;
+  color: #1e40af;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  margin-bottom: 16px;
+}
+button {
+  background: #2563eb;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 16px;
+  cursor: pointer;
+  font-size: 13.5px;
+}
+button:hover { background: #1d4ed8; }
+pre {
+  margin-top: 14px;
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  overflow: auto;
+  font-size: 12.5px;
+}
+`
+
+const tmplAgentsMD = `# ToolHub 工具开发指南（AI 协作规范）
+
+本项目基于 **ToolHub SDK**（` + "`" + `[[.SDKModule]]` + "`" + `）与 ` + "`thdev`" + ` 脚手架开发。
+
+## 核心规范
+
+1. **版本与清单**：发版前务必同步更新 ` + "`toolhub.json`" + ` 中的 ` + "`version`" + ` 与 ` + "`changelog`" + `（Go 项目同时保持 ` + "`Meta().Version`" + ` 一致或由 ` + "`thdev build`" + ` 通过 ldflags 自动注入）。
+2. **数据目录隔离**（Go 项目）：所有本地配置、缓存、录制日志统一写入 ` + "`ctx.DataDir`" + `，禁止写死绝对路径。
+3. **禁止手写窗口启动样板**（Go 项目）：统一通过 ` + "`applet.RunStandalone`" + ` 托管，不要手动调用 ` + "`mygo.App.Run()`" + ` 或绑定非回环地址。
+4. **常用命令**：
+   - 本地调试：` + "`thdev dev`" + `（Go Web 工具默认打开浏览器调试，加 ` + "`--desktop`" + ` 启动桌面窗口）
+   - 校验检查：` + "`thdev check`" + `
+   - 编译打包：` + "`thdev build`" + `
+   - 发布上线：` + "`thdev publish`" + `（免登录，自动读取 PC 端「开发者模式」写入的本机授权码）
+`

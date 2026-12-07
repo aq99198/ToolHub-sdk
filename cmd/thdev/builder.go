@@ -1,0 +1,391 @@
+package main
+
+import (
+	"archive/zip"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/aq99198/ToolHub-sdk/manifest"
+	"github.com/aq99198/ToolHub-sdk/winres"
+)
+
+type buildResult struct {
+	UploadFile       string // actual file to PUT to gateway (.exe.gz / .html.gz / .zip / .exe)
+	OriginalFilename string
+	PackageType      string // "exe" | "web" | "zip"
+	Compressed       string // "" | "gzip"
+	Entry            string
+	RawSHA256        string
+	UploadSize       int64
+}
+
+func buildProject(dir string, m *manifest.Manifest) (*buildResult, error) {
+	distDir := filepath.Join(dir, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	switch m.Type {
+	case "go-web", "go-native":
+		return buildGoProject(dir, distDir, m)
+	case "web":
+		return buildWebProject(dir, distDir, m)
+	case "generic":
+		return buildGenericProject(dir, distDir, m)
+	default:
+		return nil, fmt.Errorf("不支持的构建类型: %s", m.Type)
+	}
+}
+
+func buildGoProject(dir, distDir string, m *manifest.Manifest) (*buildResult, error) {
+	mainPkg := strings.TrimSpace(m.Go.MainPkg)
+	if mainPkg == "" {
+		mainPkg = "."
+	}
+	pkgDir := filepath.Join(dir, filepath.FromSlash(mainPkg))
+
+	var iconICO []byte
+	if strings.TrimSpace(m.Go.IconICO) != "" {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Go.IconICO)))
+		if err != nil {
+			return nil, fmt.Errorf("读取图标文件 %s 失败: %w", m.Go.IconICO, err)
+		}
+		iconICO = b
+	}
+
+	sysoPath := filepath.Join(pkgDir, "rsrc_thdev_windows_amd64.syso")
+	if err := winres.WriteSysoAMD64(sysoPath, winres.VersionInfo{
+		Version:          m.Version,
+		FileDescription:  m.Name,
+		ProductName:      m.Name,
+		InternalName:     m.ID,
+		OriginalFilename: m.ID + ".exe",
+		CompanyName:      "ToolHub",
+		Comments:         m.Summary,
+		IconICO:          iconICO,
+	}); err != nil {
+		return nil, fmt.Errorf("生成 Windows PE 版本资源失败: %w", err)
+	}
+	defer os.Remove(sysoPath)
+
+	exeName := m.ID + ".exe"
+	exePath := filepath.Join(distDir, exeName)
+	commit := detectGitCommit(dir)
+	buildTime := time.Now().UTC().Format(time.RFC3339)
+
+	ldflags := fmt.Sprintf(
+		`-s -w -H=windowsgui -X '%s/buildinfo.AppID=%s' -X '%s/buildinfo.AppName=%s' -X '%s/buildinfo.Version=%s' -X '%s/buildinfo.Commit=%s' -X '%s/buildinfo.BuildTime=%s'`,
+		sdkModulePath, escapeLD(m.ID),
+		sdkModulePath, escapeLD(m.Name),
+		sdkModulePath, escapeLD(m.Version),
+		sdkModulePath, escapeLD(commit),
+		sdkModulePath, escapeLD(buildTime),
+	)
+
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", exePath, mainPkg)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=windows", "GOARCH=amd64")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	fmt.Printf("正在编译 Windows 可执行文件: %s (v%s)...\n", exeName, m.Version)
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("go build 失败: %w", err)
+	}
+
+	rawSHA, err := fileSHA256(exePath)
+	if err != nil {
+		return nil, err
+	}
+
+	gzName := fmt.Sprintf("%s-%s.exe.gz", m.ID, m.Version)
+	gzPath := filepath.Join(distDir, gzName)
+	gzSize, err := gzipFile(exePath, gzPath)
+	if err != nil {
+		return nil, fmt.Errorf("gzip 压缩失败: %w", err)
+	}
+
+	return &buildResult{
+		UploadFile:       gzPath,
+		OriginalFilename: gzName,
+		PackageType:      "exe",
+		Compressed:       "gzip",
+		Entry:            exeName,
+		RawSHA256:        rawSHA,
+		UploadSize:       gzSize,
+	}, nil
+}
+
+func buildWebProject(dir, distDir string, m *manifest.Manifest) (*buildResult, error) {
+	if cmdStr := strings.TrimSpace(m.Web.BuildCmd); cmdStr != "" {
+		fmt.Printf("执行前端构建命令: %s\n", cmdStr)
+		var c *exec.Cmd
+		if os.PathSeparator == '\\' {
+			c = exec.Command("cmd", "/C", cmdStr)
+		} else {
+			c = exec.Command("sh", "-c", cmdStr)
+		}
+		c.Dir = dir
+		c.Stdout = os.Stdout
+		c.Stderr = os.Stderr
+		if err := c.Run(); err != nil {
+			return nil, fmt.Errorf("前端构建命令失败: %w", err)
+		}
+	}
+
+	srcDir := filepath.Join(dir, filepath.FromSlash(m.Web.Dir))
+	entryRel := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(m.Web.Entry)), "/")
+	if entryRel == "" {
+		entryRel = "index.html"
+	}
+	entryPath := filepath.Join(srcDir, filepath.FromSlash(entryRel))
+	if st, err := os.Stat(entryPath); err != nil || st.IsDir() {
+		return nil, fmt.Errorf("找不到 Web 入口文件: %s", entryPath)
+	}
+
+	var webFiles []string
+	err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		if d.IsDir() {
+			base := d.Name()
+			if base == ".git" || base == "node_modules" || base == "dist" && filepath.Clean(p) == filepath.Clean(distDir) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		base := d.Name()
+		if base == manifest.FileName || base == ".gitignore" || base == "AGENTS.md" || strings.HasSuffix(strings.ToLower(base), ".log") {
+			return nil
+		}
+		webFiles = append(webFiles, slashRel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Single standalone HTML file -> gzip directly as .html.gz
+	if len(webFiles) == 1 && strings.EqualFold(webFiles[0], entryRel) && (strings.HasSuffix(strings.ToLower(entryRel), ".html") || strings.HasSuffix(strings.ToLower(entryRel), ".htm")) {
+		rawSHA, err := fileSHA256(entryPath)
+		if err != nil {
+			return nil, err
+		}
+		gzName := fmt.Sprintf("%s-%s.html.gz", m.ID, m.Version)
+		gzPath := filepath.Join(distDir, gzName)
+		gzSize, err := gzipFile(entryPath, gzPath)
+		if err != nil {
+			return nil, err
+		}
+		return &buildResult{
+			UploadFile:       gzPath,
+			OriginalFilename: gzName,
+			PackageType:      "web",
+			Compressed:       "gzip",
+			Entry:            filepath.Base(entryRel),
+			RawSHA256:        rawSHA,
+			UploadSize:       gzSize,
+		}, nil
+	}
+
+	// Multi-file Web bundle -> pack into .zip with package_type="web"
+	zipName := fmt.Sprintf("%s-%s.zip", m.ID, m.Version)
+	zipPath := filepath.Join(distDir, zipName)
+	if err := zipFileList(srcDir, webFiles, zipPath); err != nil {
+		return nil, fmt.Errorf("打包 Web zip 失败: %w", err)
+	}
+	rawSHA, err := fileSHA256(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Stat(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	return &buildResult{
+		UploadFile:       zipPath,
+		OriginalFilename: zipName,
+		PackageType:      "web",
+		Compressed:       "",
+		Entry:            entryRel,
+		RawSHA256:        rawSHA,
+		UploadSize:       fi.Size(),
+	}, nil
+}
+
+func buildGenericProject(dir, distDir string, m *manifest.Manifest) (*buildResult, error) {
+	artPath := strings.TrimSpace(m.Artifact)
+	if artPath == "" {
+		return nil, fmt.Errorf("generic 类型项目需在 toolhub.json 中配置 artifact 路径")
+	}
+	if !filepath.IsAbs(artPath) {
+		artPath = filepath.Join(dir, filepath.FromSlash(artPath))
+	}
+	st, err := os.Stat(artPath)
+	if err != nil || st.IsDir() {
+		return nil, fmt.Errorf("找不到 artifact 文件: %s", artPath)
+	}
+	low := strings.ToLower(artPath)
+	if strings.HasSuffix(low, ".exe") {
+		rawSHA, err := fileSHA256(artPath)
+		if err != nil {
+			return nil, err
+		}
+		gzName := fmt.Sprintf("%s-%s.exe.gz", m.ID, m.Version)
+		gzPath := filepath.Join(distDir, gzName)
+		gzSize, err := gzipFile(artPath, gzPath)
+		if err != nil {
+			return nil, err
+		}
+		entry := strings.TrimSpace(m.Entry)
+		if entry == "" {
+			entry = filepath.Base(artPath)
+		}
+		return &buildResult{
+			UploadFile:       gzPath,
+			OriginalFilename: gzName,
+			PackageType:      "exe",
+			Compressed:       "gzip",
+			Entry:            entry,
+			RawSHA256:        rawSHA,
+			UploadSize:       gzSize,
+		}, nil
+	}
+	rawSHA, err := fileSHA256(artPath)
+	if err != nil {
+		return nil, err
+	}
+	pkgType := "zip"
+	if strings.HasSuffix(low, ".html") || strings.HasSuffix(low, ".htm") {
+		pkgType = "web"
+	}
+	return &buildResult{
+		UploadFile:       artPath,
+		OriginalFilename: filepath.Base(artPath),
+		PackageType:      pkgType,
+		Compressed:       "",
+		Entry:            strings.TrimSpace(m.Entry),
+		RawSHA256:        rawSHA,
+		UploadSize:       st.Size(),
+	}, nil
+}
+
+func gzipFile(src, dst string) (int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return 0, err
+	}
+	gz, err := gzip.NewWriterLevel(out, gzip.BestCompression)
+	if err != nil {
+		out.Close()
+		return 0, err
+	}
+	if _, err := io.Copy(gz, in); err != nil {
+		gz.Close()
+		out.Close()
+		return 0, err
+	}
+	if err := gz.Close(); err != nil {
+		out.Close()
+		return 0, err
+	}
+	if err := out.Close(); err != nil {
+		return 0, err
+	}
+	fi, err := os.Stat(dst)
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), nil
+}
+
+func zipFileList(rootDir string, relFiles []string, dstZip string) error {
+	out, err := os.Create(dstZip)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	zw := zip.NewWriter(out)
+	for _, rel := range relFiles {
+		srcPath := filepath.Join(rootDir, filepath.FromSlash(rel))
+		info, err := os.Stat(srcPath)
+		if err != nil {
+			zw.Close()
+			return err
+		}
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			zw.Close()
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		hdr.Method = zip.Deflate
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			zw.Close()
+			return err
+		}
+		f, err := os.Open(srcPath)
+		if err != nil {
+			zw.Close()
+			return err
+		}
+		_, cpErr := io.Copy(w, f)
+		f.Close()
+		if cpErr != nil {
+			zw.Close()
+			return cpErr
+		}
+	}
+	return zw.Close()
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func detectGitCommit(dir string) string {
+	cmd := exec.Command("git", "rev-parse", "--short", "HEAD")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "dev"
+	}
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		return "dev"
+	}
+	return s
+}
+
+func escapeLD(s string) string {
+	return strings.ReplaceAll(s, "'", "")
+}
