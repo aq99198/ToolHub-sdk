@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -202,14 +203,33 @@ func buildGoProjectForPlatform(dir, distDir string, m *manifest.Manifest, target
 	}
 	binPath := filepath.Join(distDir, binName)
 
+	cgoVal := "0"
+	if runtime.GOOS == "darwin" && goos == "darwin" {
+		// macOS 原生蓝牙 (CoreBluetooth/cbgo) 与串口枚举 (IOKit) 需要 CGO
+		cgoVal = "1"
+	}
+
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", binPath, mainPkg)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED="+cgoVal, "GOOS="+goos, "GOARCH="+goarch)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	fmt.Printf("正在编译 [%s] 可执行文件: %s (v%s)...\n", targetPlatform, binName, m.Version)
+	fmt.Printf("正在编译 [%s] 可执行文件: %s (v%s, CGO=%s)...\n", targetPlatform, binName, m.Version, cgoVal)
 	if err := cmd.Run(); err != nil {
+		if goos == "darwin" && runtime.GOOS != "darwin" {
+			return nil, fmt.Errorf("go build (%s) 失败: %w（提示：若该工具依赖 macOS 原生蓝牙/串口框架 CoreBluetooth/IOKit，需在 macOS 环境下运行 thdev publish --platform %s）", targetPlatform, err, targetPlatform)
+		}
 		return nil, fmt.Errorf("go build (%s) 失败: %w", targetPlatform, err)
+	}
+
+	if runtime.GOOS == "darwin" && goos == "darwin" {
+		// Apple Silicon 必须对 Mach-O 执行临时签名 (ad-hoc signing)，否则下载后直接启动会被系统 SIGKILL
+		signCmd := exec.Command("codesign", "--force", "--sign", "-", binPath)
+		signCmd.Stdout = os.Stdout
+		signCmd.Stderr = os.Stderr
+		if err := signCmd.Run(); err != nil {
+			return nil, fmt.Errorf("macOS ad-hoc 签名失败: %w", err)
+		}
 	}
 
 	rawSHA, err := fileSHA256(binPath)
