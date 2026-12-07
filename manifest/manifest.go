@@ -52,6 +52,7 @@ type Manifest struct {
 	Author           string       `json:"author,omitempty"`
 	Visibility       string       `json:"visibility,omitempty"`     // optional: "restricted" | "confidential" | "public"
 	RequireReview    bool         `json:"require_review,omitempty"` // optional: force manual admin approval
+	Platforms        []string     `json:"platforms,omitempty"`      // target platforms: windows/amd64, darwin/arm64, darwin/amd64, linux/amd64, any (web)
 	RequiredRuntimes []string     `json:"required_runtimes,omitempty"`
 	Window           WindowConfig `json:"window,omitempty"`
 	Go        GoConfig     `json:"go,omitempty"`
@@ -112,6 +113,26 @@ func (m *Manifest) Normalize() {
 			m.Web.Entry = "index.html"
 		}
 	}
+	// Normalize platforms list with backwards-compatible defaults
+	if len(m.Platforms) == 0 {
+		if m.Type == "web" {
+			m.Platforms = []string{"any"}
+		} else {
+			m.Platforms = []string{"windows/amd64"}
+		}
+	} else {
+		seen := make(map[string]bool, len(m.Platforms))
+		cleaned := make([]string, 0, len(m.Platforms))
+		for _, raw := range m.Platforms {
+			p := strings.ToLower(strings.TrimSpace(raw))
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			cleaned = append(cleaned, p)
+		}
+		m.Platforms = cleaned
+	}
 }
 
 func (m *Manifest) Validate() error {
@@ -131,6 +152,77 @@ func (m *Manifest) Validate() error {
 	}
 	if m.Visibility != "" && !IsValidVisibility(m.Visibility) {
 		return fmt.Errorf("无效的 visibility %q（可选: restricted / confidential / public）", m.Visibility)
+	}
+	if err := m.ValidatePlatforms(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidPlatforms lists all canonical platform identifiers recognized by ToolHub.
+var ValidPlatforms = []string{
+	"windows/amd64",
+	"darwin/arm64",
+	"darwin/amd64",
+	"linux/amd64",
+	"any",
+}
+
+// IsValidPlatform reports whether p is a canonical ToolHub platform identifier.
+func IsValidPlatform(p string) bool {
+	norm := strings.ToLower(strings.TrimSpace(p))
+	for _, v := range ValidPlatforms {
+		if norm == v {
+			return true
+		}
+	}
+	return false
+}
+
+// ParsePlatform splits "goos/goarch" into its components.
+func ParsePlatform(p string) (string, string, bool) {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(p)), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+// HasPlatform reports whether p is declared in m.Platforms.
+func (m *Manifest) HasPlatform(p string) bool {
+	norm := strings.ToLower(strings.TrimSpace(p))
+	for _, item := range m.Platforms {
+		if strings.ToLower(strings.TrimSpace(item)) == norm {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidatePlatforms enforces declarative target-platform rules on toolhub.json.
+func (m *Manifest) ValidatePlatforms() error {
+	if len(m.Platforms) == 0 {
+		return errors.New("toolhub.json 的 platforms 不能为空（例如 [\"windows/amd64\"] 或 Web 工具填 [\"any\"]）")
+	}
+	for _, p := range m.Platforms {
+		if !IsValidPlatform(p) {
+			return fmt.Errorf("无效的目标平台 %q（可选: %s）", p, strings.Join(ValidPlatforms, " / "))
+		}
+		if m.Type == "web" && p != "any" {
+			return fmt.Errorf("Web 工具天然跨三端，platforms 应声明为 [\"any\"]，不能填 %q", p)
+		}
+		if m.Type != "web" && p == "any" {
+			return errors.New("原生桌面工具不能声明 platforms=[\"any\"]，请明确指定支持端（如 windows/amd64、darwin/arm64、linux/amd64）")
+		}
+	}
+	if m.Type == "generic" {
+		if len(m.Platforms) > 1 {
+			return errors.New("generic 预编译单包模式每次只能声明一个目标平台（如需多端请使用 go-web/go-native 或分平台发布）")
+		}
+		artLow := strings.ToLower(strings.TrimSpace(m.Artifact))
+		if artLow != "" && !strings.HasPrefix(m.Platforms[0], "windows/") && (strings.HasSuffix(artLow, ".exe") || strings.HasSuffix(artLow, ".exe.gz")) {
+			return fmt.Errorf("目标平台 %s 禁止配置 Windows .exe 产物 (%s)", m.Platforms[0], m.Artifact)
+		}
 	}
 	return nil
 }

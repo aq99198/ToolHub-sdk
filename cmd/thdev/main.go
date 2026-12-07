@@ -102,6 +102,7 @@ func runInit(args []string) error {
 	category := fs.String("category", "通用工具", "工具分类")
 	summary := fs.String("summary", "", "一句话功能简介")
 	author := fs.String("author", "", "作者署名")
+	platforms := fs.String("platforms", "", "目标支持端（逗号分隔，如 windows/amd64,darwin/arm64,linux/amd64；web 默认 any）")
 	dir := fs.String("dir", "", "输出目录（默认使用工具 ID）")
 	_ = fs.Parse(args)
 
@@ -119,6 +120,15 @@ func runInit(args []string) error {
 		*summary = "基于 ToolHub SDK 开发的上位机工具"
 	}
 
+	var platList []string
+	if strings.TrimSpace(*platforms) != "" {
+		for _, item := range strings.Split(*platforms, ",") {
+			if p := strings.TrimSpace(item); p != "" {
+				platList = append(platList, p)
+			}
+		}
+	}
+
 	m := &manifest.Manifest{
 		Schema:    1,
 		Type:      *typ,
@@ -129,6 +139,7 @@ func runInit(args []string) error {
 		Summary:   *summary,
 		Changelog: "初始版本",
 		Author:    *author,
+		Platforms: platList,
 	}
 	m.Normalize()
 	if err := m.Validate(); err != nil {
@@ -370,6 +381,7 @@ func runCheck(args []string) error {
 		return err
 	}
 	fmt.Printf("✓ 清单校验通过: %s (%s) v%s [%s]\n", m.Name, m.ID, m.Version, m.Type)
+	fmt.Printf("  目标平台: %s\n", strings.Join(m.Platforms, ", "))
 	if effVis := m.EffectiveVisibility(); effVis != "" {
 		fmt.Printf("  申报密级: %s\n", formatVisibilityLabel(effVis))
 	}
@@ -408,6 +420,7 @@ func runCheck(args []string) error {
 func runBuild(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	dir := fs.String("dir", ".", "项目目录")
+	platform := fs.String("platform", "", "仅编译指定平台（需在 toolhub.json 的 platforms 声明内；留空编译全部声明端）")
 	_ = fs.Parse(args)
 
 	absDir, _ := filepath.Abs(*dir)
@@ -415,14 +428,15 @@ func runBuild(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := buildProject(absDir, m)
+	results, err := buildProjectForPlatforms(absDir, m, *platform)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("\n✓ 构建成功\n")
-	fmt.Printf("  上传产物: %s (%.2f MB)\n", res.UploadFile, float64(res.UploadSize)/1048576)
-	fmt.Printf("  形态/入口: %s / %s\n", res.PackageType, res.Entry)
-	fmt.Printf("  原始 SHA256: %s\n", res.RawSHA256)
+	fmt.Printf("\n✓ 构建与规则检查全部通过（共 %d 个平台）\n", len(results))
+	for _, res := range results {
+		fmt.Printf("  [%s] %s (%.2f MB) · %s / %s · SHA256=%s...\n",
+			res.TargetPlatform, res.UploadFile, float64(res.UploadSize)/1048576, res.PackageType, res.Entry, res.RawSHA256[:12])
+	}
 	return nil
 }
 
@@ -449,6 +463,7 @@ func runPublish(args []string) error {
 	visibility := fs.String("visibility", "", "指定工具密级 (restricted / confidential / public)")
 	confidential := fs.Bool("confidential", false, "快捷标记为高密级工具（等同 --visibility confidential）")
 	review := fs.Bool("review", false, "主动进入管理员人工审批队列并在审批时定级")
+	platform := fs.String("platform", "", "仅发布指定平台（需在 toolhub.json 的 platforms 声明内；留空齐套发布全部声明端）")
 	skipCheck := fs.Bool("skip-version-check", false, "跳过云端版本递增预检")
 	_ = fs.Parse(args)
 
@@ -492,64 +507,73 @@ func runPublish(args []string) error {
 		}
 	}
 
-	res, err := buildProject(absDir, m)
+	// Build and rule-check ALL target platforms BEFORE uploading any artifact (fail-fast atomic pre-flight)
+	results, err := buildProjectForPlatforms(absDir, m, *platform)
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("正在发布 %s (%s) v%s 至 %s ...\n", m.Name, m.ID, m.Version, p.GatewayURL)
+	fmt.Printf("正在发布 %s (%s) v%s 至 %s（共 %d 个目标平台: %s）...\n",
+		m.Name, m.ID, m.Version, p.GatewayURL, len(results), strings.Join(m.Platforms, ", "))
 	if reqVis != "" {
 		fmt.Printf("  申报密级: %s\n", formatVisibilityLabel(reqVis))
 	}
 	if reqReview {
 		fmt.Printf("  发布模式: 主动送审（等待管理员审批并定级）\n")
 	}
-	lastPct := -1
-	commitResp, err := cli.Publish(ctx, client.PrepareRequest{
-		ID:               m.ID,
-		Name:             m.Name,
-		Version:          m.Version,
-		Category:         m.Category,
-		Tags:             m.Tags,
-		Summary:          m.Summary,
-		Notes:            m.Notes,
-		Changelog:        m.Changelog,
-		Author:           m.Author,
-		Visibility:       reqVis,
-		RequireReview:    reqReview,
-		PackageType:      res.PackageType,
-		Compressed:       res.Compressed,
-		Entry:            res.Entry,
-		RunAsAdmin:       m.Window.RunAsAdmin,
-		RequiredRuntimes: m.RequiredRuntimes,
-		OriginalFilename: res.OriginalFilename,
-		RawSHA256:        res.RawSHA256,
-	}, res.UploadFile, func(sent, total int64) {
-		if total <= 0 {
-			return
-		}
-		pct := int(sent * 100 / total)
-		if pct != lastPct && (pct%10 == 0 || pct == 100) {
-			lastPct = pct
-			fmt.Printf("\r上传进度: %d%% (%.2f / %.2f MB)", pct, float64(sent)/1048576, float64(total)/1048576)
-		}
-	})
-	fmt.Println()
-	if err != nil {
-		return err
-	}
 
-	visInfo := ""
-	if commitResp.Visibility != "" {
-		visInfo = "，密级: " + formatVisibilityLabel(commitResp.Visibility)
-	}
-	if commitResp.Status == "approved" {
-		fmt.Printf("✓ 发布成功（已自动审批上线%s）！工单: %s\n", visInfo, commitResp.SubmissionID)
-	} else {
-		fmt.Printf("⏳ 已上传并进入管理员审批队列（%s）！工单: %s\n", strings.TrimPrefix(visInfo, "，"), commitResp.SubmissionID)
-	}
-	if commitResp.Message != "" {
-		fmt.Println(" ", commitResp.Message)
+	for idx, res := range results {
+		fmt.Printf("\n[%d/%d] 上报平台 %s (%s, %.2f MB)...\n",
+			idx+1, len(results), res.TargetPlatform, res.OriginalFilename, float64(res.UploadSize)/1048576)
+		lastPct := -1
+		commitResp, err := cli.Publish(ctx, client.PrepareRequest{
+			ID:                m.ID,
+			Name:              m.Name,
+			Version:           m.Version,
+			Category:          m.Category,
+			Tags:              m.Tags,
+			Summary:           m.Summary,
+			Notes:             m.Notes,
+			Changelog:         m.Changelog,
+			Author:            m.Author,
+			Visibility:        reqVis,
+			RequireReview:     reqReview,
+			PackageType:       res.PackageType,
+			Compressed:        res.Compressed,
+			Entry:             res.Entry,
+			TargetPlatform:    res.TargetPlatform,
+			DeclaredPlatforms: m.Platforms,
+			RunAsAdmin:        m.Window.RunAsAdmin,
+			RequiredRuntimes:  m.RequiredRuntimes,
+			OriginalFilename:  res.OriginalFilename,
+			RawSHA256:         res.RawSHA256,
+		}, res.UploadFile, func(sent, total int64) {
+			if total <= 0 {
+				return
+			}
+			pct := int(sent * 100 / total)
+			if pct != lastPct && (pct%10 == 0 || pct == 100) {
+				lastPct = pct
+				fmt.Printf("\r上传进度: %d%% (%.2f / %.2f MB)", pct, float64(sent)/1048576, float64(total)/1048576)
+			}
+		})
+		fmt.Println()
+		if err != nil {
+			return fmt.Errorf("平台 [%s] 上报失败: %w", res.TargetPlatform, err)
+		}
+
+		visInfo := ""
+		if commitResp.Visibility != "" {
+			visInfo = "，密级: " + formatVisibilityLabel(commitResp.Visibility)
+		}
+		if commitResp.Status == "approved" {
+			fmt.Printf("✓ [%s] 发布成功（已自动审批上线%s）！工单: %s\n", res.TargetPlatform, visInfo, commitResp.SubmissionID)
+		} else {
+			fmt.Printf("⏳ [%s] 已上传并进入管理员审批队列（%s）！工单: %s\n", res.TargetPlatform, strings.TrimPrefix(visInfo, "，"), commitResp.SubmissionID)
+		}
+		if commitResp.Message != "" {
+			fmt.Println(" ", commitResp.Message)
+		}
 	}
 	return nil
 }

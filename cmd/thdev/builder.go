@@ -19,16 +19,77 @@ import (
 )
 
 type buildResult struct {
-	UploadFile       string // actual file to PUT to gateway (.exe.gz / .html.gz / .zip / .exe)
+	TargetPlatform   string // "windows/amd64" | "darwin/arm64" | "darwin/amd64" | "linux/amd64" | "any"
+	UploadFile       string // actual file to PUT to gateway (.exe.gz / .gz / .html.gz / .zip / .exe)
 	OriginalFilename string
-	PackageType      string // "exe" | "web" | "zip"
+	PackageType      string // "exe" | "bin" | "web" | "zip"
 	Compressed       string // "" | "gzip"
 	Entry            string
 	RawSHA256        string
 	UploadSize       int64
 }
 
+func validateBuildResult(res *buildResult, m *manifest.Manifest) error {
+	if res == nil {
+		return fmt.Errorf("构建产物为空")
+	}
+	if !manifest.IsValidPlatform(res.TargetPlatform) {
+		return fmt.Errorf("构建产物的目标平台无效: %q", res.TargetPlatform)
+	}
+	if !m.HasPlatform(res.TargetPlatform) {
+		return fmt.Errorf("构建产物平台 %q 不在 toolhub.json 声明的 platforms (%v) 范围内", res.TargetPlatform, m.Platforms)
+	}
+	if len(res.RawSHA256) != 64 {
+		return fmt.Errorf("平台 %s 缺少有效的 64 位 SHA-256 摘要", res.TargetPlatform)
+	}
+	if res.UploadSize <= 0 {
+		return fmt.Errorf("平台 %s 的上传文件为空", res.TargetPlatform)
+	}
+	lowName := strings.ToLower(res.OriginalFilename)
+	if res.TargetPlatform == "any" {
+		if res.PackageType != "web" {
+			return fmt.Errorf("平台 any 仅允许 Web 工具，当前形态为 %s", res.PackageType)
+		}
+	} else if strings.HasPrefix(res.TargetPlatform, "windows/") {
+		if res.PackageType == "bin" {
+			return fmt.Errorf("Windows 平台 %s 不支持无后缀 bin 包，需为 .exe/.exe.gz/.zip", res.TargetPlatform)
+		}
+	} else {
+		if res.PackageType == "exe" || strings.HasSuffix(lowName, ".exe") || strings.HasSuffix(lowName, ".exe.gz") {
+			return fmt.Errorf("规则拦截：非 Windows 平台 %s 禁止上报 .exe 安装包 (%s)", res.TargetPlatform, res.OriginalFilename)
+		}
+	}
+	return nil
+}
+
 func buildProject(dir string, m *manifest.Manifest) (*buildResult, error) {
+	results, err := buildProjectForPlatforms(dir, m, "")
+	if err != nil {
+		return nil, err
+	}
+	if len(results) == 0 {
+		return nil, fmt.Errorf("未产出任何平台的构建文件")
+	}
+	return results[0], nil
+}
+
+func buildProjectForPlatforms(dir string, m *manifest.Manifest, onlyPlatform string) ([]*buildResult, error) {
+	m.Normalize()
+	if err := m.Validate(); err != nil {
+		return nil, fmt.Errorf("清单规则检查未通过: %w", err)
+	}
+
+	targets := m.Platforms
+	if p := strings.ToLower(strings.TrimSpace(onlyPlatform)); p != "" {
+		if !manifest.IsValidPlatform(p) {
+			return nil, fmt.Errorf("无效的 --platform 参数 %q（可选: %s）", onlyPlatform, strings.Join(manifest.ValidPlatforms, " / "))
+		}
+		if !m.HasPlatform(p) {
+			return nil, fmt.Errorf("平台 %q 未在 toolhub.json 的 platforms (%v) 中声明，请先在配置文件中添加", p, m.Platforms)
+		}
+		targets = []string{p}
+	}
+
 	distDir := filepath.Join(dir, "dist")
 	if err := os.MkdirAll(distDir, 0o755); err != nil {
 		return nil, err
@@ -36,54 +97,90 @@ func buildProject(dir string, m *manifest.Manifest) (*buildResult, error) {
 
 	switch m.Type {
 	case "go-web", "go-native":
-		return buildGoProject(dir, distDir, m)
+		results := make([]*buildResult, 0, len(targets))
+		for _, plat := range targets {
+			res, err := buildGoProjectForPlatform(dir, distDir, m, plat)
+			if err != nil {
+				return nil, fmt.Errorf("平台 [%s] 编译失败: %w", plat, err)
+			}
+			if err := validateBuildResult(res, m); err != nil {
+				return nil, err
+			}
+			results = append(results, res)
+		}
+		return results, nil
 	case "web":
-		return buildWebProject(dir, distDir, m)
+		res, err := buildWebProject(dir, distDir, m)
+		if err != nil {
+			return nil, err
+		}
+		res.TargetPlatform = "any"
+		if err := validateBuildResult(res, m); err != nil {
+			return nil, err
+		}
+		return []*buildResult{res}, nil
 	case "generic":
-		return buildGenericProject(dir, distDir, m)
+		res, err := buildGenericProject(dir, distDir, m)
+		if err != nil {
+			return nil, err
+		}
+		res.TargetPlatform = targets[0]
+		if err := validateBuildResult(res, m); err != nil {
+			return nil, err
+		}
+		return []*buildResult{res}, nil
 	default:
 		return nil, fmt.Errorf("不支持的构建类型: %s", m.Type)
 	}
 }
 
-func buildGoProject(dir, distDir string, m *manifest.Manifest) (*buildResult, error) {
+func buildGoProjectForPlatform(dir, distDir string, m *manifest.Manifest, targetPlatform string) (*buildResult, error) {
+	goos, goarch, ok := manifest.ParsePlatform(targetPlatform)
+	if !ok {
+		return nil, fmt.Errorf("无效的 Go 目标平台: %s", targetPlatform)
+	}
 	mainPkg := strings.TrimSpace(m.Go.MainPkg)
 	if mainPkg == "" {
 		mainPkg = "."
 	}
 	pkgDir := filepath.Join(dir, filepath.FromSlash(mainPkg))
 
-	var iconICO []byte
-	if strings.TrimSpace(m.Go.IconICO) != "" {
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Go.IconICO)))
-		if err != nil {
-			return nil, fmt.Errorf("读取图标文件 %s 失败: %w", m.Go.IconICO, err)
+	isWin := goos == "windows"
+	if isWin {
+		var iconICO []byte
+		if strings.TrimSpace(m.Go.IconICO) != "" {
+			b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Go.IconICO)))
+			if err != nil {
+				return nil, fmt.Errorf("读取图标文件 %s 失败: %w", m.Go.IconICO, err)
+			}
+			iconICO = b
 		}
-		iconICO = b
+
+		sysoPath := filepath.Join(pkgDir, "rsrc_thdev_windows_amd64.syso")
+		if err := winres.WriteSysoAMD64(sysoPath, winres.VersionInfo{
+			Version:          m.Version,
+			FileDescription:  m.Name,
+			ProductName:      m.Name,
+			InternalName:     m.ID,
+			OriginalFilename: m.ID + ".exe",
+			CompanyName:      "ToolHub",
+			Comments:         m.Summary,
+			IconICO:          iconICO,
+		}); err != nil {
+			return nil, fmt.Errorf("生成 Windows PE 版本资源失败: %w", err)
+		}
+		defer os.Remove(sysoPath)
 	}
 
-	sysoPath := filepath.Join(pkgDir, "rsrc_thdev_windows_amd64.syso")
-	if err := winres.WriteSysoAMD64(sysoPath, winres.VersionInfo{
-		Version:          m.Version,
-		FileDescription:  m.Name,
-		ProductName:      m.Name,
-		InternalName:     m.ID,
-		OriginalFilename: m.ID + ".exe",
-		CompanyName:      "ToolHub",
-		Comments:         m.Summary,
-		IconICO:          iconICO,
-	}); err != nil {
-		return nil, fmt.Errorf("生成 Windows PE 版本资源失败: %w", err)
-	}
-	defer os.Remove(sysoPath)
-
-	exeName := m.ID + ".exe"
-	exePath := filepath.Join(distDir, exeName)
 	commit := detectGitCommit(dir)
 	buildTime := time.Now().UTC().Format(time.RFC3339)
-
+	ldPrefix := `-s -w`
+	if isWin {
+		ldPrefix = `-s -w -H=windowsgui`
+	}
 	ldflags := fmt.Sprintf(
-		`-s -w -H=windowsgui -X '%s/buildinfo.AppID=%s' -X '%s/buildinfo.AppName=%s' -X '%s/buildinfo.Version=%s' -X '%s/buildinfo.Commit=%s' -X '%s/buildinfo.BuildTime=%s'`,
+		`%s -X '%s/buildinfo.AppID=%s' -X '%s/buildinfo.AppName=%s' -X '%s/buildinfo.Version=%s' -X '%s/buildinfo.Commit=%s' -X '%s/buildinfo.BuildTime=%s'`,
+		ldPrefix,
 		sdkModulePath, escapeLD(m.ID),
 		sdkModulePath, escapeLD(m.Name),
 		sdkModulePath, escapeLD(m.Version),
@@ -91,34 +188,48 @@ func buildGoProject(dir, distDir string, m *manifest.Manifest) (*buildResult, er
 		sdkModulePath, escapeLD(buildTime),
 	)
 
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", exePath, mainPkg)
+	var binName, gzName, pkgType, entryName string
+	if isWin {
+		binName = m.ID + ".exe"
+		gzName = fmt.Sprintf("%s-%s.exe.gz", m.ID, m.Version)
+		pkgType = "exe"
+		entryName = binName
+	} else {
+		binName = fmt.Sprintf("%s-%s-%s", m.ID, goos, goarch)
+		gzName = fmt.Sprintf("%s-%s-%s-%s.gz", m.ID, m.Version, goos, goarch)
+		pkgType = "bin"
+		entryName = m.ID
+	}
+	binPath := filepath.Join(distDir, binName)
+
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", binPath, mainPkg)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=windows", "GOARCH=amd64")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	fmt.Printf("正在编译 Windows 可执行文件: %s (v%s)...\n", exeName, m.Version)
+	fmt.Printf("正在编译 [%s] 可执行文件: %s (v%s)...\n", targetPlatform, binName, m.Version)
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("go build 失败: %w", err)
+		return nil, fmt.Errorf("go build (%s) 失败: %w", targetPlatform, err)
 	}
 
-	rawSHA, err := fileSHA256(exePath)
+	rawSHA, err := fileSHA256(binPath)
 	if err != nil {
 		return nil, err
 	}
 
-	gzName := fmt.Sprintf("%s-%s.exe.gz", m.ID, m.Version)
 	gzPath := filepath.Join(distDir, gzName)
-	gzSize, err := gzipFile(exePath, gzPath)
+	gzSize, err := gzipFile(binPath, gzPath)
 	if err != nil {
 		return nil, fmt.Errorf("gzip 压缩失败: %w", err)
 	}
 
 	return &buildResult{
+		TargetPlatform:   targetPlatform,
 		UploadFile:       gzPath,
 		OriginalFilename: gzName,
-		PackageType:      "exe",
+		PackageType:      pkgType,
 		Compressed:       "gzip",
-		Entry:            exeName,
+		Entry:            entryName,
 		RawSHA256:        rawSHA,
 		UploadSize:       gzSize,
 	}, nil

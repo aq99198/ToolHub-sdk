@@ -93,10 +93,12 @@ type PrepareRequest struct {
 	Author           string   `json:"author,omitempty"`
 	Visibility       string   `json:"visibility,omitempty"`
 	RequireReview    bool     `json:"require_review,omitempty"`
-	PackageType      string   `json:"package_type,omitempty"`
-	Compressed       string   `json:"compressed,omitempty"`
-	Entry            string   `json:"entry,omitempty"`
-	RunAsAdmin       bool     `json:"run_as_admin,omitempty"`
+	PackageType       string   `json:"package_type,omitempty"`
+	Compressed        string   `json:"compressed,omitempty"`
+	Entry             string   `json:"entry,omitempty"`
+	TargetPlatform    string   `json:"target_platform,omitempty"`
+	DeclaredPlatforms []string `json:"declared_platforms,omitempty"`
+	RunAsAdmin        bool     `json:"run_as_admin,omitempty"`
 	RequiredRuntimes []string `json:"required_runtimes,omitempty"`
 	OriginalFilename string   `json:"original_filename"`
 	RawSHA256        string   `json:"raw_sha256"`
