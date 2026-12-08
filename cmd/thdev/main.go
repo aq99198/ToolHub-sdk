@@ -32,7 +32,7 @@ func main() {
 	switch sub {
 	case "init":
 		err = runInit(args)
-	case "auth":
+	case "auth", "login":
 		err = runAuth(args)
 	case "whoami":
 		err = runWhoami(args)
