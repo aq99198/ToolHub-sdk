@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/aq99198/ToolHub-sdk/internal/coreclient"
@@ -35,27 +36,36 @@ func hostCore(profile string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("未发布 %s 的 Core；仅调试原生功能可用 thdev dev --no-core", platform)
 	}
+	return cachedCore(coreTag, platform, asset, profile)
+}
+
+func cachedCore(tag, platform string, asset coreAsset, profile string) (string, error) {
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
 	name := "toolhub-core"
-	if runtime.GOOS == "windows" {
+	if strings.HasPrefix(platform, "windows-") {
 		name += ".exe"
 	}
-	return ensureCore(filepath.Join(dir, "ToolHub", "core", coreTag, platform), name, "toolhub-core-"+platform+".zip", asset, func(dir, archive string) (string, error) {
-		return downloadCore(dir, archive, asset.archiveSHA, profile)
+	cache := filepath.Join(dir, "ToolHub", "core", tag, platform)
+	if tag != coreTag {
+		cache = filepath.Join(cache, asset.archiveSHA)
+	}
+	return ensureCore(cache, name, "toolhub-core-"+platform+".zip", asset, func(dir, archive string) (string, error) {
+		fmt.Printf("正在获取 %s 的 %s…\n", tag, archive)
+		return downloadCore(dir, tag, archive, asset.archiveSHA, profile)
 	})
 }
 
-func downloadCore(dir, archive, digest, profile string) (string, error) {
+func downloadCore(dir, tag, archive, digest, profile string) (string, error) {
 	cli, _, err := resolveClient(profile, "", "")
 	if err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	endpoint := cli.BaseURL + "/api/dev/core/" + coreTag + "/" + digest + "/" + archive
+	endpoint := cli.BaseURL + "/api/dev/core/" + tag + "/" + digest + "/" + archive
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
@@ -111,7 +121,6 @@ func ensureCore(dir, name, archive string, asset coreAsset, fetch func(string, s
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	fmt.Printf("正在获取 %s 的 %s…\n", coreTag, archive)
 	zipPath, err := fetch(tmp, archive)
 	if err != nil {
 		return "", err
@@ -128,7 +137,7 @@ func ensureCore(dir, name, archive string, asset coreAsset, fetch func(string, s
 		return "", err
 	}
 	defer z.Close()
-	if len(z.File) != 1 || z.File[0].Name != name || z.File[0].UncompressedSize64 > 64<<20 {
+	if len(z.File) != 1 || z.File[0].Name != name || !z.File[0].Mode().IsRegular() || z.File[0].UncompressedSize64 > 64<<20 {
 		return "", fmt.Errorf("%s 的 Core 文件无效", archive)
 	}
 	src, err := z.File[0].Open()

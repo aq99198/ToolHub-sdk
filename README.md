@@ -77,16 +77,25 @@ thdev publish
 {
   "platform": "windows/amd64",
   "entry": "example.exe",
+  "core_lock": "release/windows-core.json",
   "files": [
-    { "source": "dist/example.exe" },
-    {
-      "source": "deps/runtime.zip",
-      "zip_entry": "runtime.exe",
-      "sha256_file": "deps/runtime-lock.json"
-    }
+    { "source": "dist/example.exe" }
   ]
 }
 ```
+
+从 thdev v0.3.2 起，`core_lock` 指向项目内的锁文件。下面是 `release/windows-core.json` 的实际示例。
+
+```json
+{
+  "tag": "core-v1.1.0",
+  "platform": "windows/amd64",
+  "sha256": "9de57eebd407d919cc656d75cf73543fab563e57d72ed4c54d42e17ac922f2e5",
+  "binary_sha256": "891756777178a970649b6de20296c6b825b92b534b5283bb3ef756cce0bff375"
+}
+```
+
+打包时按目标平台和标签复核缓存。缺失或损坏时，CLI 使用现有 ToolHub 开发者授权下载，先校验 ZIP 的 `sha256`，再校验可执行文件的 `binary_sha256`。可用 `--profile <名称>` 选择授权。Core 随应用入口放在同一目录，锁文件随包保留。
 
 `target` 可指定包内路径，默认采用源文件名或 ZIP 项文件名。`sha256` 可直接填写摘要，也可用 `sha256_file` 指向包含 `sha256` 字段的 JSON。指定 `zip_entry` 时必须提供摘要，CLI 会先校验 ZIP 再提取指定文件。
 

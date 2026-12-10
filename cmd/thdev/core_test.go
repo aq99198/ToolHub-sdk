@@ -78,7 +78,7 @@ func TestDownloadCoreUsesDeveloperCredentials(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("TOOLHUB_GATEWAY_URL", srv.URL)
-	path, err := downloadCore(t.TempDir(), file, digest, "")
+	path, err := downloadCore(t.TempDir(), coreTag, file, digest, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestDownloadCoreUsesDeveloperCredentials(t *testing.T) {
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, srv.URL, http.StatusFound) }))
 	defer redirect.Close()
 	t.Setenv("TOOLHUB_GATEWAY_URL", redirect.URL)
-	if _, err = downloadCore(t.TempDir(), file, digest, ""); err == nil {
+	if _, err = downloadCore(t.TempDir(), coreTag, file, digest, ""); err == nil {
 		t.Fatal("不应跟随下载重定向")
 	}
 }

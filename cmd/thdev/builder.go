@@ -449,7 +449,7 @@ func gzipFile(src, dst string) (int64, error) {
 	return fi.Size(), nil
 }
 
-func zipFileList(rootDir string, relFiles []string, dstZip string) error {
+func zipFileList(rootDir string, relFiles []string, dstZip string, executables ...string) error {
 	out, err := os.Create(dstZip)
 	if err != nil {
 		return err
@@ -469,6 +469,11 @@ func zipFileList(rootDir string, relFiles []string, dstZip string) error {
 			return err
 		}
 		hdr.Name = filepath.ToSlash(rel)
+		for _, executable := range executables {
+			if rel == executable {
+				hdr.SetMode(info.Mode() | 0o111)
+			}
+		}
 		hdr.Method = zip.Deflate
 		w, err := zw.CreateHeader(hdr)
 		if err != nil {
