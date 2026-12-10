@@ -4,8 +4,8 @@ package serialport
 
 import "go.bug.st/serial/enumerator"
 
-// List returns all detailed serial ports using go.bug.st/serial/enumerator on Windows/Linux.
-func List() ([]*PortDetails, error) {
+// listNative returns all detailed serial ports using go.bug.st/serial/enumerator on Windows/Linux.
+func listNative() ([]*PortDetails, error) {
 	ports, err := enumerator.GetDetailedPortsList()
 	if err != nil {
 		return nil, err

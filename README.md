@@ -53,6 +53,46 @@ thdev publish
 | `thdev whoami` | 查看当前授权码对应的开发者身份与平台发布策略 |
 | `thdev list` | 查看名下可维护的云端工具与当前版本 |
 | `thdev dev` | 本地调试（Go 支持 `-web` 浏览器调试或 `--desktop` 桌面窗口；Web 启动 `127.0.0.1` 安全上下文服务） |
+| `thdev sdk upgrade` | 把现有 Go 小程序升级到当前 CLI 对应的 SDK 发行版本，并在编译验证后更新依赖 |
 | `thdev check` | 校验 `toolhub.json` 合法性与云端版本号递增 |
 | `thdev build` | 编译并打包产物（Go 自动注入 Windows PE VersionInfo + `-version` + `.exe.gz`） |
+| `thdev package` | 校验现成的文件，按清单组装 ZIP 并生成发布清单 |
 | `thdev publish` | 一键构建并以零内存三步流式上传至云端网关 |
+
+## 升级已有 Go 小程序的 SDK
+
+安装新版发行 `thdev` 后，在项目运行 `thdev dev` 即可检查并升级旧 SDK。脚手架先用候选版本编译程序，成功后更新项目的 `go.mod` 和 `go.sum`。SDK 的本地 `replace` 和工作区覆盖继续由项目维护。
+
+从 v0.3.0 起，Go 项目执行 `thdev init` 或 `thdev dev` 会按开发机系统和架构准备本版 CLI 配套的 Core。首次下载使用可读取二进制仓库的 GitHub CLI 或 Git SSH 身份，校验 ZIP 和可执行文件的 SHA256 后写入用户缓存。再次开发会复核并复用缓存。ToolHub 已提供 Core 时，`dev` 复用当前会话。仅调试原生环境可执行 `thdev dev --no-core`。
+
+已有项目继续使用 `serialport.List`、`serialport.Open` 和原有 Port 方法。调试时由 thdev 提供 Core，单飞时 SDK 自动发现程序同目录的 Core。Core 1.1 增加 DTR、RTS、模式、缓冲区与 modem 状态控制；旧工作台提供的 Core 1.0 支持基本收发。
+
+可用 `thdev sdk upgrade` 单独执行升级。需要指定版本时使用 `thdev sdk upgrade --version <确切版本>`。本地编译的 CLI 可以通过 `-ldflags "-X main.sdkReleaseVersion=<确切版本>"` 绑定对应的 SDK 发行版。`thdev dev --no-sdk-upgrade` 本次使用项目现有依赖。发布前提交验证通过的依赖文件，构建和打包按项目锁定版本执行。
+
+## 从成品组包与发布
+
+开发者可以在本机或自选构建环境生成程序与依赖，再用同一个 `thdev package` 命令组包。项目用 `toolhub.json` 提供工具信息、版本和支持的平台，打包清单独立填写目标平台、入口和文件。清单中的源路径相对于项目目录。
+
+```json
+{
+  "platform": "windows/amd64",
+  "entry": "example.exe",
+  "files": [
+    { "source": "dist/example.exe" },
+    {
+      "source": "deps/runtime.zip",
+      "zip_entry": "runtime.exe",
+      "sha256_file": "deps/runtime-lock.json"
+    }
+  ]
+}
+```
+
+`target` 可指定包内路径，默认采用源文件名或 ZIP 项文件名。`sha256` 可直接填写摘要，也可用 `sha256_file` 指向包含 `sha256` 字段的 JSON。指定 `zip_entry` 时必须提供摘要，CLI 会先校验 ZIP 再提取指定文件。
+
+```powershell
+thdev package --config release/windows-amd64.json
+thdev publish --dir dist/example-1.0.0-windows-amd64
+```
+
+输出目录包含成品 ZIP、SHA256 校验值和可直接用于发布的 `generic` 清单。组包不运行编译器，发布直接使用目录中的 ZIP。

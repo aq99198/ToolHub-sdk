@@ -40,6 +40,10 @@ func main() {
 		err = runList(args)
 	case "dev":
 		err = runDev(args)
+	case "sdk":
+		err = runSDK(args)
+	case "package":
+		err = runPackage(args)
 	case "check":
 		err = runCheck(args)
 	case "build":
@@ -47,7 +51,11 @@ func main() {
 	case "publish":
 		err = runPublish(args)
 	case "version", "-version", "--version", "-v":
-		fmt.Print(buildinfo.Current("thdev", "ToolHub 开发者脚手架", buildinfo.Version).FormatText())
+		version := buildinfo.Version
+		if v := releasedSDKVersion(); v != "" {
+			version = strings.TrimPrefix(v, "v")
+		}
+		fmt.Print(buildinfo.Current("thdev", "ToolHub 开发者脚手架", version).FormatText())
 		return
 	case "help", "-h", "--help":
 		printUsage()
@@ -73,6 +81,8 @@ func printUsage() {
   thdev whoami    验证授权码并查看当前开发者身份与审核策略
   thdev list      查看我有权维护的云端工具与当前版本
   thdev dev       启动本地开发调试服务
+  thdev sdk upgrade  编译验证后升级项目 SDK
+  thdev package   按清单校验并组装现成的二进制和运行时文件
   thdev check     发版前体检（校验 toolhub.json 与云端版本递增）
   thdev build     编译打包工具（Go 自动注入 PE 版本号与 gzip 压缩；Web 自动打包）
   thdev publish   一键校验、构建并流式发布到云端
@@ -149,6 +159,11 @@ func runInit(args []string) error {
 	outDir := strings.TrimSpace(*dir)
 	if outDir == "" {
 		outDir = m.ID
+	}
+	if m.Type == "go-web" || m.Type == "go-native" {
+		if _, err := hostCore(); err != nil {
+			return err
+		}
 	}
 	if err := scaffoldProject(outDir, m); err != nil {
 		return err
@@ -301,6 +316,8 @@ func runDev(args []string) error {
 	dir := fs.String("dir", ".", "项目目录")
 	desktop := fs.Bool("desktop", false, "Go 项目启动桌面窗口（默认 -web 浏览器模式）")
 	listen := fs.String("listen", "127.0.0.1:18088", "本地监听地址")
+	noCore := fs.Bool("no-core", false, "本次使用项目原生硬件环境")
+	noSDKUpgrade := fs.Bool("no-sdk-upgrade", false, "本次使用项目现有 SDK 依赖")
 	_ = fs.Parse(args)
 
 	absDir, _ := filepath.Abs(*dir)
@@ -311,12 +328,27 @@ func runDev(args []string) error {
 
 	switch m.Type {
 	case "go-web", "go-native":
+		if target := releasedSDKVersion(); target != "" && !*noSDKUpgrade {
+			if message, err := upgradeSDK(absDir, m.Go.MainPkg, target); err != nil {
+				fmt.Fprintf(os.Stderr, "SDK 未升级，继续使用现有依赖: %v\n", err)
+			} else if message != "" {
+				fmt.Println(message)
+			}
+		}
 		goArgs := []string{"run", m.Go.MainPkg}
 		if m.Type == "go-web" && !*desktop {
 			goArgs = append(goArgs, "-web", "-listen", *listen)
 		}
 		cmd := exec.Command("go", goArgs...)
 		cmd.Dir = absDir
+		if !*noCore {
+			env, stop, err := devCoreEnv()
+			if err != nil {
+				return err
+			}
+			defer stop()
+			cmd.Env = env
+		}
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		cmd.Stdin = os.Stdin

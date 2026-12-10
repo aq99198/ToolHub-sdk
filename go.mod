@@ -5,6 +5,7 @@ go 1.27.3
 require (
 	github.com/egoist/mygo v0.11.1
 	go.bug.st/serial v1.8.0
+	golang.org/x/mod v0.41.0
 	golang.org/x/sys v0.48.0
 	tinygo.org/x/bluetooth v0.17.0
 )

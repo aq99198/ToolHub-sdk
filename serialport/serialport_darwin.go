@@ -21,9 +21,9 @@ var (
 	reUSBSerial   = regexp.MustCompile(`"USB Serial Number"\s*=\s*"([^"]+)"`)
 )
 
-// List enumerates macOS serial ports without CGO by parsing `ioreg` USB serial trees
+// listNative enumerates macOS serial ports without CGO by parsing `ioreg` USB serial trees
 // and falling back to `/dev/cu.*` globbing.
-func List() ([]*PortDetails, error) {
+func listNative() ([]*PortDetails, error) {
 	byName := make(map[string]*PortDetails)
 
 	if out, err := exec.Command("ioreg", "-r", "-c", "IOUSBHostDevice", "-l", "-w", "0").Output(); err == nil {

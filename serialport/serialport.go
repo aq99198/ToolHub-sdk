@@ -1,8 +1,10 @@
 package serialport
 
 import (
+	"context"
 	"regexp"
 	"strings"
+	"time"
 
 	"go.bug.st/serial"
 )
@@ -21,6 +23,24 @@ type PortDetails struct {
 // Mode is an alias of go.bug.st/serial.Mode so callers only need to import serialport.
 type Mode = serial.Mode
 
+// ModemOutputBits is an alias of go.bug.st/serial.ModemOutputBits (controls initial DTR/RTS state on Open).
+type ModemOutputBits = serial.ModemOutputBits
+
+// Parity & StopBits aliases for complete zero-CGO serialport configuration.
+type (
+	Parity   = serial.Parity
+	StopBits = serial.StopBits
+)
+
+const (
+	NoParity             = serial.NoParity
+	OddParity            = serial.OddParity
+	EvenParity           = serial.EvenParity
+	OneStopBit           = serial.OneStopBit
+	OnePointFiveStopBits = serial.OnePointFiveStopBits
+	TwoStopBits          = serial.TwoStopBits
+)
+
 // Port is an alias of go.bug.st/serial.Port.
 type Port = serial.Port
 
@@ -36,5 +56,28 @@ func Open(portName string, mode *Mode) (Port, error) {
 	if mode == nil {
 		mode = &Mode{BaudRate: 115200}
 	}
+	c, err := currentCore(false)
+	if err != nil {
+		return nil, err
+	}
+	if c != nil {
+		return openCorePort(c, strings.TrimSpace(portName), mode)
+	}
 	return serial.Open(strings.TrimSpace(portName), mode)
+}
+
+// List enumerates ports using the same backend as Open.
+func List() ([]*PortDetails, error) {
+	c, err := currentCore(false)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return listNative()
+	}
+	var ports []*PortDetails
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = c.Call(ctx, "GET", "serial/ports", nil, &ports)
+	return ports, err
 }
