@@ -1,8 +1,10 @@
 package main
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aq99198/ToolHub-sdk/manifest"
@@ -25,12 +27,25 @@ func TestScaffoldAndBuildWebProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("manifest.Load failed: %v", err)
 	}
+	if _, err := writeProjectSkill(dir, nil); err != nil {
+		t.Fatal(err)
+	}
 	res, err := buildProject(dir, loaded)
 	if err != nil {
 		t.Fatalf("buildProject web failed: %v", err)
 	}
 	if res.PackageType != "web" || res.Entry != "index.html" || len(res.RawSHA256) != 64 {
 		t.Fatalf("unexpected web build result: %+v", res)
+	}
+	archive, err := zip.OpenReader(res.UploadFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	for _, file := range archive.File {
+		if strings.HasPrefix(file.Name, ".agents/") {
+			t.Fatalf("project Skill in Web package: %s", file.Name)
+		}
 	}
 	if _, err := os.Stat(res.UploadFile); err != nil {
 		t.Fatalf("upload zip missing: %v", err)

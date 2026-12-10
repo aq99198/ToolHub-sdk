@@ -294,7 +294,7 @@ func buildWebProject(dir, distDir string, m *manifest.Manifest) (*buildResult, e
 		slashRel := filepath.ToSlash(rel)
 		if d.IsDir() {
 			base := d.Name()
-			if base == ".git" || base == "node_modules" || base == "dist" && filepath.Clean(p) == filepath.Clean(distDir) {
+			if slashRel == ".agents" || base == ".git" || base == "node_modules" || base == "dist" && filepath.Clean(p) == filepath.Clean(distDir) {
 				return filepath.SkipDir
 			}
 			return nil

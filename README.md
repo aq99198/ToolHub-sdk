@@ -11,10 +11,10 @@
 ### 1. 安装 `thdev` 脚手架
 
 ```powershell
-go install github.com/aq99198/ToolHub-sdk/cmd/thdev@latest
+go run github.com/aq99198/ToolHub-sdk/cmd/thdev@latest install
 ```
 
-或者直接从 ToolHub 工作台下载预编译好的 `thdev.exe` 并加入 `PATH`。
+在已有项目根目录执行同一条命令即可更新 CLI 并同步开发 Skill。在项目外安装后，`thdev init` 会将 Skill 放入新项目。也可直接下载发行页的 CLI 并加入 `PATH`，首次运行 `thdev dev` 会为当前项目同步 Skill。
 
 ### 2. 获取开发者授权码（免登录）
 
@@ -48,6 +48,7 @@ thdev publish
 
 | 命令 | 说明 |
 | :--- | :--- |
+| `thdev skills sync` | 从 SDK 官方仓库同步开发 Skill 到当前项目的 `.agents/skills/toolhub-applet-dev/SKILL.md`，可用 `--dir` 指定项目 |
 | `thdev init` | 交互式或按参数初始化新项目模板（`go-web` / `go-native` / `web`） |
 | `thdev auth` | 绑定、查看或清除本机开发者授权码 |
 | `thdev whoami` | 查看当前授权码对应的开发者身份与平台发布策略 |
@@ -58,6 +59,8 @@ thdev publish
 | `thdev build` | 编译并打包产物（Go 自动注入 Windows PE VersionInfo + `-version` + `.exe.gz`） |
 | `thdev package` | 校验现成的文件，按清单组装 ZIP 并生成发布清单 |
 | `thdev publish` | 一键构建并以零内存三步流式上传至云端网关 |
+
+项目的 Skill 在安装或更新 CLI、初始化项目、运行 `dev` 和升级 Go SDK 时同步。已有内容发生变化时，原文件备份在同目录；离线时沿用项目现有内容，新项目使用 CLI 随附的副本。可提交该文件，让团队克隆后直接使用。Web 发行包自动排除项目的 `.agents` 目录。
 
 ## 升级已有 Go 小程序的 SDK
 

@@ -72,7 +72,7 @@ func runSDK(args []string) error {
 		message = "SDK 已达到目标版本"
 	}
 	fmt.Println(message)
-	return nil
+	return syncProjectSkill(root)
 }
 
 func upgradeSDK(dir, mainPackage, target string) (string, error) {

@@ -30,6 +30,10 @@ func main() {
 
 	var err error
 	switch sub {
+	case "install":
+		err = runInstall(args)
+	case "skills":
+		err = runSkills(args)
 	case "init":
 		err = runInit(args)
 	case "auth", "login":
@@ -76,6 +80,8 @@ func printUsage() {
 	fmt.Print(`thdev - ToolHub 开发者脚手架 CLI
 
 用法:
+  thdev install   安装当前发行版 CLI，并同步当前开发项目的 Skill
+  thdev skills sync  同步项目目录下的 ToolHub 开发 Skill
   thdev init      初始化新工具项目（支持 go-web / go-native / web）
   thdev auth      配置或查看本机开发者授权码（也可在 PC 端一键写入）
   thdev whoami    验证授权码并查看当前开发者身份与审核策略
@@ -171,6 +177,9 @@ func runInit(args []string) error {
 	}
 
 	fmt.Printf("\n已创建 %s 项目: %s\n", m.Type, outDir)
+	if err := syncProjectSkill(outDir); err != nil {
+		return err
+	}
 	fmt.Println("下一步：")
 	fmt.Printf("  cd %s\n", outDir)
 	if m.Type == "go-web" || m.Type == "go-native" {
@@ -328,6 +337,9 @@ func runDev(args []string) error {
 		return err
 	}
 
+	if err := syncProjectSkill(absDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	switch m.Type {
 	case "go-web", "go-native":
 		if target := releasedSDKVersion(); target != "" && !*noSDKUpgrade {

@@ -377,6 +377,8 @@ const tmplAgentsMD = `# ToolHub 工具开发指南（AI 协作规范）
 
 本项目基于 **ToolHub SDK**（` + "`" + `[[.SDKModule]]` + "`" + `）与 ` + "`thdev`" + ` 脚手架开发。
 
+开发、调试或打包前请阅读[本项目的 ToolHub 开发 Skill](.agents/skills/toolhub-applet-dev/SKILL.md)。
+
 ## 核心规范
 
 1. **版本与清单**：发版前务必同步更新 ` + "`toolhub.json`" + ` 中的 ` + "`version`" + ` 与 ` + "`changelog`" + `（Go 项目同时保持 ` + "`Meta().Version`" + ` 一致或由 ` + "`thdev build`" + ` 通过 ldflags 自动注入）。
