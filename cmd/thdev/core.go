@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -16,7 +18,6 @@ import (
 )
 
 const coreTag = "core-v1.1.0"
-const coreRepo = "aq99198/toolhub-core-downloads"
 
 type coreAsset struct{ archiveSHA, binarySHA string }
 
@@ -28,7 +29,7 @@ var coreAssets = map[string]coreAsset{
 	"windows-amd64": {"9de57eebd407d919cc656d75cf73543fab563e57d72ed4c54d42e17ac922f2e5", "891756777178a970649b6de20296c6b825b92b534b5283bb3ef756cce0bff375"},
 }
 
-func hostCore() (string, error) {
+func hostCore(profile string) (string, error) {
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	asset, ok := coreAssets[platform]
 	if !ok {
@@ -42,38 +43,59 @@ func hostCore() (string, error) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	return ensureCore(filepath.Join(dir, "ToolHub", "core", coreTag, platform), name, "toolhub-core-"+platform+".zip", asset, downloadCore)
+	return ensureCore(filepath.Join(dir, "ToolHub", "core", coreTag, platform), name, "toolhub-core-"+platform+".zip", asset, func(dir, archive string) (string, error) {
+		return downloadCore(dir, archive, asset.archiveSHA, profile)
+	})
 }
 
-func downloadCore(dir, archive string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	if gh, err := exec.LookPath("gh"); err == nil {
-		cmd := exec.CommandContext(ctx, gh, "release", "download", coreTag, "--repo", coreRepo, "--pattern", archive, "--dir", dir)
-		if cmd.Run() == nil {
-			return filepath.Join(dir, archive), nil
-		}
-	}
-	checkout := filepath.Join(dir, "release")
-	cmd := exec.CommandContext(ctx, "git", "clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", "--branch", coreTag, "git@github.com:"+coreRepo+".git", checkout)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("下载 %s 失败，请确认 gh 或 Git SSH 对二进制仓库 %s 有读取权限: %w", coreTag, coreRepo, err)
-	}
-	dest := filepath.Join(dir, archive)
-	f, err := os.Create(dest)
+func downloadCore(dir, archive, digest, profile string) (string, error) {
+	cli, _, err := resolveClient(profile, "", "")
 	if err != nil {
 		return "", err
 	}
-	show := exec.CommandContext(ctx, "git", "-C", checkout, "show", "HEAD:"+archive)
-	show.Env = cmd.Env
-	show.Stdout = f
-	err = show.Run()
-	closeErr := f.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	endpoint := cli.BaseURL + "/api/dev/core/" + coreTag + "/" + digest + "/" + archive
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", fmt.Errorf("下载 %s: %w", archive, err)
+		return "", err
 	}
-	return dest, closeErr
+	if req.URL.User != nil || (req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && (req.URL.Hostname() == "127.0.0.1" || req.URL.Hostname() == "localhost" || req.URL.Hostname() == "::1"))) {
+		return "", errors.New("Core 下载需要 HTTPS 或本机回环地址")
+	}
+	req.Header.Set("Authorization", "Bearer "+cli.Token)
+	download := *cli.HTTPClient
+	download.Timeout = 5 * time.Minute
+	download.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := download.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("从 ToolHub 下载 Core: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		var detail struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&detail)
+		return "", fmt.Errorf("ToolHub 下载 Core 失败（HTTP %d）%s", res.StatusCode, detail.Error)
+	}
+	const maxArchive = 64 << 20
+	if res.ContentLength > maxArchive {
+		return "", errors.New("Core 下载包超过大小限制")
+	}
+	dest := filepath.Join(dir, archive)
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
+	if err != nil {
+		return "", err
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(res.Body, maxArchive+1))
+	if err := errors.Join(copyErr, f.Close()); err != nil {
+		return "", err
+	}
+	if n > maxArchive {
+		return "", errors.New("Core 下载包超过大小限制")
+	}
+	return dest, nil
 }
 
 func ensureCore(dir, name, archive string, asset coreAsset, fetch func(string, string) (string, error)) (string, error) {
@@ -139,11 +161,11 @@ func ensureCore(dir, name, archive string, asset coreAsset, fetch func(string, s
 	return path, nil
 }
 
-func devCoreEnv() (env []string, stop func(), err error) {
+func devCoreEnv(profile string) (env []string, stop func(), err error) {
 	ep := coreclient.FromEnv()
 	stop = func() {}
 	if ep == (coreclient.Endpoint{}) {
-		path, err := hostCore()
+		path, err := hostCore(profile)
 		if err != nil {
 			return nil, nil, err
 		}

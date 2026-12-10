@@ -63,7 +63,7 @@ thdev publish
 
 安装新版发行 `thdev` 后，在项目运行 `thdev dev` 即可检查并升级旧 SDK。脚手架先用候选版本编译程序，成功后更新项目的 `go.mod` 和 `go.sum`。SDK 的本地 `replace` 和工作区覆盖继续由项目维护。
 
-从 v0.3.0 起，Go 项目执行 `thdev init` 或 `thdev dev` 会按开发机系统和架构准备本版 CLI 配套的 Core。首次下载使用可读取二进制仓库的 GitHub CLI 或 Git SSH 身份，校验 ZIP 和可执行文件的 SHA256 后写入用户缓存。再次开发会复核并复用缓存。ToolHub 已提供 Core 时，`dev` 复用当前会话。仅调试原生环境可执行 `thdev dev --no-core`。
+从 v0.3.0 起，Go 项目执行 `thdev init` 或 `thdev dev` 会按开发机系统和架构准备本版 CLI 配套的 Core。从 v0.3.1 起，首次下载复用 ToolHub 已配置的开发者授权，可用 `--profile <名称>` 选择配置档。CLI 校验 ZIP 和可执行文件的 SHA256 后写入用户缓存。再次开发会复核并复用缓存。ToolHub 已提供 Core 时，`dev` 复用当前会话。仅调试原生环境可执行 `thdev dev --no-core`。
 
 已有项目继续使用 `serialport.List`、`serialport.Open` 和原有 Port 方法。调试时由 thdev 提供 Core，单飞时 SDK 自动发现程序同目录的 Core。Core 1.1 增加 DTR、RTS、模式、缓冲区与 modem 状态控制；旧工作台提供的 Core 1.0 支持基本收发。
 

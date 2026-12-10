@@ -4,8 +4,11 @@ import (
 	"archive/zip"
 	"crypto/sha256"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +63,33 @@ func TestEnsureCoreVerifiesArchiveAndCachedBinary(t *testing.T) {
 	}
 	if _, err = ensureCore(dir, name, "x.zip", asset, fetch); err != nil || calls != 4 {
 		t.Fatalf("cache repair failed: %v %d", err, calls)
+	}
+}
+
+func TestDownloadCoreUsesDeveloperCredentials(t *testing.T) {
+	const file = "toolhub-core-linux-amd64.zip"
+	digest := strings.Repeat("a", 64)
+	t.Setenv("TOOLHUB_DEV_TOKEN", "thdev_unit")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer thdev_unit" || r.URL.Path != "/api/dev/core/"+coreTag+"/"+digest+"/"+file {
+			t.Error("错误的下载请求")
+		}
+		w.Write([]byte("zip"))
+	}))
+	defer srv.Close()
+	t.Setenv("TOOLHUB_GATEWAY_URL", srv.URL)
+	path, err := downloadCore(t.TempDir(), file, digest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "zip" {
+		t.Fatalf("下载内容无效: %v", err)
+	}
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, srv.URL, http.StatusFound) }))
+	defer redirect.Close()
+	t.Setenv("TOOLHUB_GATEWAY_URL", redirect.URL)
+	if _, err = downloadCore(t.TempDir(), file, digest, ""); err == nil {
+		t.Fatal("不应跟随下载重定向")
 	}
 }

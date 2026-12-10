@@ -106,6 +106,7 @@ func promptLine(r *bufio.Reader, label, def string) string {
 
 func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	profile := fs.String("profile", credentials.DefaultProfile, "Core 下载使用的开发者配置档")
 	typ := fs.String("type", "", "项目形态: go-web | go-native | web")
 	id := fs.String("id", "", "工具唯一 ID（小写字母/数字/连字符，如 uart-sniffer）")
 	name := fs.String("name", "", "工具显示名称")
@@ -161,7 +162,7 @@ func runInit(args []string) error {
 		outDir = m.ID
 	}
 	if m.Type == "go-web" || m.Type == "go-native" {
-		if _, err := hostCore(); err != nil {
+		if _, err := hostCore(*profile); err != nil {
 			return err
 		}
 	}
@@ -313,6 +314,7 @@ func runList(args []string) error {
 
 func runDev(args []string) error {
 	fs := flag.NewFlagSet("dev", flag.ExitOnError)
+	profile := fs.String("profile", credentials.DefaultProfile, "Core 下载使用的开发者配置档")
 	dir := fs.String("dir", ".", "项目目录")
 	desktop := fs.Bool("desktop", false, "Go 项目启动桌面窗口（默认 -web 浏览器模式）")
 	listen := fs.String("listen", "127.0.0.1:18088", "本地监听地址")
@@ -342,7 +344,7 @@ func runDev(args []string) error {
 		cmd := exec.Command("go", goArgs...)
 		cmd.Dir = absDir
 		if !*noCore {
-			env, stop, err := devCoreEnv()
+			env, stop, err := devCoreEnv(*profile)
 			if err != nil {
 				return err
 			}
