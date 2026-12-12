@@ -108,3 +108,9 @@ thdev publish --dir dist/example-1.0.0-windows-amd64
 ```
 
 输出目录包含成品 ZIP、SHA256 校验值和可直接用于发布的 `generic` 清单。组包不运行编译器，发布直接使用目录中的 ZIP。
+
+## Windows 单飞整包更新
+
+在 Windows AMD64 单飞小程序中实现 `applet.LocalBundleUpdateGuard`，SDK 会通过 `/_framework/info` 返回 `local_bundle_update: true`。界面可调用 `POST /_framework/update/local-bundle` 打开系统文件选择器。用户选择本地 ZIP 并确认版本后，SDK 等待应用退出并释放随包启动的 Core，再替换文件和重启。工位类工具应在 guard 中阻止运行中的任务并暂停新任务启动，直到更新完成或取消。由 ToolHub 托管 Core 的实例继续由工作台管理更新。
+
+按 `thdev package` 的 Windows 单飞配方生成 ZIP 和相邻的 `.zip.sha256`，在 `files` 中同时包含根目录 `toolhub.json` 和应用入口。Core 使用包内的 `toolhub-core.exe` 和 `windows-core.json`，更新仅替换这三类安装文件，原有数据目录保持使用。针对旧单飞版，可以在应用退出后使用 `thdev update-local --package <ZIP> --exe <已安装EXE> --start`。

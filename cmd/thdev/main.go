@@ -52,6 +52,8 @@ func main() {
 		err = runCheck(args)
 	case "build":
 		err = runBuild(args)
+	case "update-local":
+		err = runLocalUpdate(args)
 	case "publish":
 		err = runPublish(args)
 	case "version", "-version", "--version", "-v":
@@ -81,6 +83,7 @@ func printUsage() {
 
 用法:
   thdev install   安装当前发行版 CLI，并同步当前开发项目的 Skill
+  thdev update-local  从 Windows 单飞 ZIP 更新已关闭的本机程序
   thdev skills sync  同步项目目录下的 ToolHub 开发 Skill
   thdev init      初始化新工具项目（支持 go-web / go-native / web）
   thdev auth      配置或查看本机开发者授权码（也可在 PC 端一键写入）

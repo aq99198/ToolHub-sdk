@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/aq99198/ToolHub-sdk/buildinfo"
+	"github.com/aq99198/ToolHub-sdk/bundleupdate"
 )
 
 // Meta describes a ToolHub applet (window defaults, UI card metadata, and runtime dependencies).
@@ -109,6 +110,7 @@ type Context struct {
 	CatalogURL string
 	PublicKey  string
 	BaseURL    string
+	localBundle *localBundleUpdate
 
 	mu        sync.RWMutex
 	win       *mygo.Window
@@ -210,6 +212,9 @@ type StandaloneOptions struct {
 //   - Single-instance lock + second-instance window focus
 //   - Secure 127.0.0.1 loopback HTTP server with /_framework/theme.css & /_framework/info
 func RunStandalone(app Applet, opts StandaloneOptions) error {
+	if handled, err := bundleupdate.HandleStartup(); handled || err != nil {
+		return err
+	}
 	meta := app.Meta().Normalized()
 	if opts.Version != "" {
 		meta.Version = opts.Version
@@ -231,6 +236,7 @@ func RunStandalone(app Applet, opts StandaloneOptions) error {
 		dataDir = filepath.Join(filepath.Dir(exePath), "data", meta.ID)
 	}
 	actx := NewContext(meta.ID, dataDir, true)
+	actx.localBundle = newLocalBundleUpdate(app, meta, exePath, *webMode)
 
 	webApp, isWeb := app.(WebApplet)
 	handlerApp, isHandler := app.(HandlerProvider)
@@ -384,8 +390,12 @@ func registerFrameworkAPI(mux *http.ServeMux, meta Meta, actx *Context) {
 			"build":      buildinfo.Current(meta.ID, meta.Name, meta.Version),
 			"standalone": actx.Standalone,
 			"data_dir":   actx.DataDir,
+			"local_bundle_update": actx.localBundle != nil,
 		})
 	})
+	if actx.localBundle != nil {
+		mux.HandleFunc("/_framework/update/local-bundle", actx.localBundle.serve(actx))
+	}
 }
 
 // SecureLoopbackMiddleware enforces X-Content-Type-Options, expected Host, and same-origin
