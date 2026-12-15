@@ -66,6 +66,11 @@ func currentCore(required bool) (*coreclient.Client, error) {
 			return nil, nil
 		}
 		path := filepath.Join(filepath.Dir(exe), name)
+		if envPath := os.Getenv("TOOLHUB_CORE_PATH"); envPath != "" {
+			if _, statErr := os.Stat(envPath); statErr == nil {
+				path = envPath
+			}
+		}
 		if _, err = os.Stat(path); err != nil {
 			if !required && errors.Is(err, os.ErrNotExist) {
 				return nil, nil

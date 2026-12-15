@@ -587,12 +587,18 @@ func runPublish(args []string) error {
 			idx+1, len(results), res.TargetPlatform, res.OriginalFilename, float64(res.UploadSize)/1048576)
 
 		platSlug := strings.ReplaceAll(res.TargetPlatform, "/", "-")
+		isZipPkg := res.PackageType == "zip" || (res.PackageType == "web" && strings.HasSuffix(strings.ToLower(res.OriginalFilename), ".zip"))
+		isBinPkg := res.PackageType == "exe" || res.PackageType == "bin"
 		rawCacheDir := ""
 		curRawPath := ""
-		if homeDir != "" && (res.PackageType == "exe" || res.PackageType == "bin") {
+		if homeDir != "" && (isBinPkg || isZipPkg) {
 			rawCacheDir = filepath.Join(homeDir, ".toolhub", "raw-cache", m.ID, platSlug)
 			if err := os.MkdirAll(rawCacheDir, 0o755); err == nil {
-				curRawPath = filepath.Join(rawCacheDir, strings.ToLower(res.RawSHA256)+".bin")
+				ext := ".bin"
+				if isZipPkg {
+					ext = ".zip"
+				}
+				curRawPath = filepath.Join(rawCacheDir, strings.ToLower(res.RawSHA256)+ext)
 				_, _ = ensureRawCached(res.UploadFile, res.Compressed == "gzip", curRawPath)
 			}
 		}
@@ -603,31 +609,49 @@ func runPublish(args []string) error {
 				return "", nil, nil
 			}
 			prevSHA = strings.ToLower(strings.TrimSpace(prevSHA))
-			candidates := []string{
-				filepath.Join(rawCacheDir, prevSHA+".bin"),
-				filepath.Join(absDir, "release-feed", ".raw-cache", platSlug, prevSHA+".bin"),
-			}
-			prevRawPath := ""
-			for _, cand := range candidates {
-				if fi, err := os.Stat(cand); err == nil && fi.Size() > 0 {
-					prevRawPath = cand
-					break
+			var prevRawPath string
+			if isZipPkg {
+				prevRawPath = findCachedPrevZip(rawCacheDir, absDir, m.ID, prevVer, platSlug, prevSHA)
+			} else {
+				candidates := []string{
+					filepath.Join(rawCacheDir, prevSHA+".bin"),
+					filepath.Join(absDir, "release-feed", ".raw-cache", platSlug, prevSHA+".bin"),
+				}
+				for _, cand := range candidates {
+					if fi, err := os.Stat(cand); err == nil && fi.Size() > 0 {
+						prevRawPath = cand
+						break
+					}
 				}
 			}
 			if prevRawPath == "" {
 				return "", nil, nil
 			}
 			tmpPatch := filepath.Join(os.TempDir(), fmt.Sprintf("thdev-patch-%s-%d.patch", m.ID, time.Now().UnixNano()))
-			patchBytes, err := bindiff.DiffFile(prevRawPath, curRawPath, tmpPatch)
+			var patchBytes int64
+			var err error
+			if isZipPkg {
+				patchBytes, err = bindiff.DiffZip(prevRawPath, curRawPath, tmpPatch, res.Entry)
+			} else {
+				patchBytes, err = bindiff.DiffFile(prevRawPath, curRawPath, tmpPatch)
+			}
 			if err != nil {
 				_ = os.Remove(tmpPatch)
 				return "", nil, err
+			}
+			if res.UploadSize > 0 && patchBytes >= res.UploadSize*75/100 {
+				_ = os.Remove(tmpPatch)
+				return "", nil, nil
 			}
 			ratio := 0.0
 			if res.UploadSize > 0 {
 				ratio = float64(patchBytes) * 100.0 / float64(res.UploadSize)
 			}
-			uploadedPatchDesc = fmt.Sprintf("v%s -> v%s (%.1f KB，仅为全量包的 %.1f%%)", prevVer, m.Version, float64(patchBytes)/1024.0, ratio)
+			kindNote := ""
+			if isZipPkg {
+				kindNote = "，目录文件级差分"
+			}
+			uploadedPatchDesc = fmt.Sprintf("v%s -> v%s (%.1f KB，仅为全量包的 %.1f%%%s)", prevVer, m.Version, float64(patchBytes)/1024.0, ratio, kindNote)
 			return tmpPatch, func() { _ = os.Remove(tmpPatch) }, nil
 		}
 
@@ -720,4 +744,69 @@ func runDeployToken(args []string) error {
 	fmt.Printf("  更新服务器: %s\n", p.GatewayURL)
 	fmt.Printf("  Deploy Token: %s\n", resp.Token)
 	return nil
+}
+
+// findCachedPrevZip locates the previous release's full ZIP matching prevSHA so thdev publish
+// can generate a THZDIFF1 directory delta patch. It checks ~/.toolhub/raw-cache first, then
+// inspects sibling packaged dist directories (e.g. dist/<id>-<prevVer>-<plat>/*.zip).
+func findCachedPrevZip(rawCacheDir, absDir, toolID, prevVer, platSlug, prevSHA string) string {
+	prevSHA = strings.ToLower(strings.TrimSpace(prevSHA))
+	if prevSHA == "" {
+		return ""
+	}
+	if rawCacheDir != "" {
+		cached := filepath.Join(rawCacheDir, prevSHA+".zip")
+		if fi, err := os.Stat(cached); err == nil && fi.Size() > 0 {
+			return cached
+		}
+	}
+	candidates := make([]string, 0, 6)
+	if prevVer != "" {
+		stem := fmt.Sprintf("%s-%s-%s", toolID, prevVer, platSlug)
+		candidates = append(candidates,
+			filepath.Join(filepath.Dir(absDir), stem, stem+".zip"),
+			filepath.Join(absDir, "dist", stem, stem+".zip"),
+		)
+	}
+	for _, base := range []string{filepath.Dir(absDir), filepath.Join(absDir, "dist")} {
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			continue
+		}
+		prefix := toolID + "-"
+		for _, e := range entries {
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
+			}
+			cand := filepath.Join(base, e.Name(), e.Name()+".zip")
+			if fi, err := os.Stat(cand); err == nil && fi.Size() > 0 {
+				candidates = append(candidates, cand)
+			}
+		}
+	}
+	seen := make(map[string]bool, len(candidates))
+	for _, cand := range candidates {
+		clean := filepath.Clean(cand)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		if fi, err := os.Stat(clean); err != nil || fi.Size() == 0 {
+			continue
+		}
+		// Fast check via adjacent .sha256 sidecar first
+		if rawSidecar, err := os.ReadFile(clean + ".sha256"); err == nil {
+			fields := strings.Fields(string(rawSidecar))
+			if len(fields) > 0 && strings.EqualFold(fields[0], prevSHA) {
+				if actual, err := fileSHA256(clean); err == nil && strings.EqualFold(actual, prevSHA) {
+					return clean
+				}
+			}
+			continue
+		}
+		if actual, err := fileSHA256(clean); err == nil && strings.EqualFold(actual, prevSHA) {
+			return clean
+		}
+	}
+	return ""
 }
