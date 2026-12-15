@@ -114,3 +114,16 @@ thdev publish --dir dist/example-1.0.0-windows-amd64
 在 Windows AMD64 单飞小程序中实现 `applet.LocalBundleUpdateGuard`，SDK 会通过 `/_framework/info` 返回 `local_bundle_update: true`。界面可调用 `POST /_framework/update/local-bundle` 打开系统文件选择器。用户选择本地 ZIP 并确认版本后，SDK 等待应用退出并释放随包启动的 Core，再替换文件和重启。工位类工具应在 guard 中阻止运行中的任务并暂停新任务启动，直到更新完成或取消。由 ToolHub 托管 Core 的实例继续由工作台管理更新。
 
 按 `thdev package` 的 Windows 单飞配方生成 ZIP 和相邻的 `.zip.sha256`，在 `files` 中同时包含根目录 `toolhub.json` 和应用入口。Core 使用包内的 `toolhub-core.exe` 和 `windows-core.json`，更新仅替换这三类安装文件，原有数据目录保持使用。针对旧单飞版，可以在应用退出后使用 `thdev update-local --package <ZIP> --exe <已安装EXE> --start`。
+
+## 宿主开放平台 API（`hostapi`）
+
+`github.com/aq99198/ToolHub-sdk/hostapi` 为 Go 小程序提供对标 uTools 的全套桌面宿主能力，并已自动挂载在 `applet.Context.Host` 上。由 ToolHub 启动时自动通过进程安全令牌（`TOOLHUB_HOST_URL` / `TOOLHUB_HOST_TOKEN`）调用宿主；脱离 ToolHub 独立单飞或 `thdev dev` 调试时自动安全降级为本机实现（KV 数据落盘至 `DataDir/host_db.json`）：
+
+- **环境与身份**：`ctx.Host.Info(ctx)`、`ctx.Host.User(ctx)`、`ctx.Host.SSO.Exchange(ctx, opts)`
+- **通知与剪贴板**：`ctx.Host.Notify(ctx, ...)`、`ctx.Host.Clipboard.ReadText / WriteText / ReadImage / WriteImage`
+- **隔离 KV 存储**：`ctx.Host.DB.Put / Get / Delete / List`（按 `app_id` 严格隔离，支持前缀检索与版本号）
+- **原生对话框与 Shell**：`ctx.Host.Dialog.Open / Save / Message`、`ctx.Host.Shell.OpenURL / OpenPath / ShowInFolder / Trash`
+- **窗口与跨工具协同**：`ctx.Host.Window.ShowHost / HideHost / ToggleQuick`、`ctx.Host.Apps.List / Open`
+- **实时事件流**：`ctx.Host.Subscribe(ctx)`（SSE 实时接收主题切换、账号变更等事件）
+
+Web 前端页面引入 `<script src="/_framework/toolhub.js"></script>` 即可直接通过 `window.toolhub` 调用以上全部能力。

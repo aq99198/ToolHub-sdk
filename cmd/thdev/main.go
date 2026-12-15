@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aq99198/ToolHub-sdk/bindiff"
 	"github.com/aq99198/ToolHub-sdk/buildinfo"
 	"github.com/aq99198/ToolHub-sdk/client"
 	"github.com/aq99198/ToolHub-sdk/credentials"
@@ -46,16 +47,22 @@ func main() {
 		err = runDev(args)
 	case "sdk":
 		err = runSDK(args)
-	case "package":
-		err = runPackage(args)
 	case "check":
 		err = runCheck(args)
 	case "build":
 		err = runBuild(args)
+	case "package":
+		err = runPackage(args)
 	case "update-local":
 		err = runLocalUpdate(args)
+	case "release":
+		err = runRelease(args)
+	case "serve":
+		err = runServe(args)
 	case "publish":
 		err = runPublish(args)
+	case "deploy-token":
+		err = runDeployToken(args)
 	case "version", "-version", "--version", "-v":
 		version := buildinfo.Version
 		if v := releasedSDKVersion(); v != "" {
@@ -90,12 +97,15 @@ func printUsage() {
   thdev whoami    验证授权码并查看当前开发者身份与审核策略
   thdev list      查看我有权维护的云端工具与当前版本
   thdev dev       启动本地开发调试服务
-  thdev sdk upgrade  编译验证后升级项目 SDK
-  thdev package   按清单校验并组装现成的二进制和运行时文件
+  thdev sdk upgrade  将项目依赖升级到本版 CLI 对应的 SDK 发行版本
   thdev check     发版前体检（校验 toolhub.json 与云端版本递增）
   thdev build     编译打包工具（Go 自动注入 PE 版本号与 gzip 压缩；Web 自动打包）
-  thdev publish   一键校验、构建并流式发布到云端
-  thdev version   查看脚手架版本信息
+  thdev package   按清单校验并组装现成的二进制和运行时文件
+  thdev release   构建并生成带 THDIFF01 二进制差分补丁的静态更新源 (latest.json)
+  thdev serve     启动本地/局域网静态更新源 HTTP 服务
+  thdev publish       一键校验、构建并流式发布到云端（自动附带二进制差分补丁）
+  thdev deploy-token  签发单工具只读独立更新令牌 (thdep_...)
+  thdev version       查看脚手架版本信息
 `)
 }
 
@@ -571,11 +581,58 @@ func runPublish(args []string) error {
 		fmt.Printf("  发布模式: 主动送审（等待管理员审批并定级）\n")
 	}
 
+	homeDir, _ := os.UserHomeDir()
 	for idx, res := range results {
 		fmt.Printf("\n[%d/%d] 上报平台 %s (%s, %.2f MB)...\n",
 			idx+1, len(results), res.TargetPlatform, res.OriginalFilename, float64(res.UploadSize)/1048576)
+
+		platSlug := strings.ReplaceAll(res.TargetPlatform, "/", "-")
+		rawCacheDir := ""
+		curRawPath := ""
+		if homeDir != "" && (res.PackageType == "exe" || res.PackageType == "bin") {
+			rawCacheDir = filepath.Join(homeDir, ".toolhub", "raw-cache", m.ID, platSlug)
+			if err := os.MkdirAll(rawCacheDir, 0o755); err == nil {
+				curRawPath = filepath.Join(rawCacheDir, strings.ToLower(res.RawSHA256)+".bin")
+				_, _ = ensureRawCached(res.UploadFile, res.Compressed == "gzip", curRawPath)
+			}
+		}
+
+		var uploadedPatchDesc string
+		buildPatch := func(prevVer, prevSHA string) (string, func(), error) {
+			if curRawPath == "" || prevSHA == "" {
+				return "", nil, nil
+			}
+			prevSHA = strings.ToLower(strings.TrimSpace(prevSHA))
+			candidates := []string{
+				filepath.Join(rawCacheDir, prevSHA+".bin"),
+				filepath.Join(absDir, "release-feed", ".raw-cache", platSlug, prevSHA+".bin"),
+			}
+			prevRawPath := ""
+			for _, cand := range candidates {
+				if fi, err := os.Stat(cand); err == nil && fi.Size() > 0 {
+					prevRawPath = cand
+					break
+				}
+			}
+			if prevRawPath == "" {
+				return "", nil, nil
+			}
+			tmpPatch := filepath.Join(os.TempDir(), fmt.Sprintf("thdev-patch-%s-%d.patch", m.ID, time.Now().UnixNano()))
+			patchBytes, err := bindiff.DiffFile(prevRawPath, curRawPath, tmpPatch)
+			if err != nil {
+				_ = os.Remove(tmpPatch)
+				return "", nil, err
+			}
+			ratio := 0.0
+			if res.UploadSize > 0 {
+				ratio = float64(patchBytes) * 100.0 / float64(res.UploadSize)
+			}
+			uploadedPatchDesc = fmt.Sprintf("v%s -> v%s (%.1f KB，仅为全量包的 %.1f%%)", prevVer, m.Version, float64(patchBytes)/1024.0, ratio)
+			return tmpPatch, func() { _ = os.Remove(tmpPatch) }, nil
+		}
+
 		lastPct := -1
-		commitResp, err := cli.Publish(ctx, client.PrepareRequest{
+		commitResp, err := cli.PublishWithPatch(ctx, client.PrepareRequest{
 			ID:                m.ID,
 			Name:              m.Name,
 			Version:           m.Version,
@@ -596,7 +653,7 @@ func runPublish(args []string) error {
 			RequiredRuntimes:  m.RequiredRuntimes,
 			OriginalFilename:  res.OriginalFilename,
 			RawSHA256:         res.RawSHA256,
-		}, res.UploadFile, func(sent, total int64) {
+		}, res.UploadFile, buildPatch, func(sent, total int64) {
 			if total <= 0 {
 				return
 			}
@@ -609,6 +666,9 @@ func runPublish(args []string) error {
 		fmt.Println()
 		if err != nil {
 			return fmt.Errorf("平台 [%s] 上报失败: %w", res.TargetPlatform, err)
+		}
+		if uploadedPatchDesc != "" {
+			fmt.Printf("  差分补丁已同步至云端: %s\n", uploadedPatchDesc)
 		}
 
 		visInfo := ""
@@ -624,5 +684,40 @@ func runPublish(args []string) error {
 			fmt.Println(" ", commitResp.Message)
 		}
 	}
+	return nil
+}
+
+func runDeployToken(args []string) error {
+	fs := flag.NewFlagSet("deploy-token", flag.ExitOnError)
+	dir := fs.String("dir", ".", "项目目录（默认从 toolhub.json 读取工具 ID）")
+	toolID := fs.String("id", "", "指定工具 ID（覆盖 toolhub.json）")
+	name := fs.String("name", "产线独立更新令牌", "令牌备注名称")
+	days := fs.Int("days", 0, "有效天数（0 表示永久有效，随时可吊销）")
+	profile := fs.String("profile", "", "使用指定配置档")
+	_ = fs.Parse(args)
+
+	tid := strings.TrimSpace(*toolID)
+	if tid == "" {
+		m, err := manifest.Load(*dir)
+		if err != nil {
+			return err
+		}
+		tid = m.ID
+	}
+
+	cli, p, err := resolveClient(*profile, "", "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	resp, err := cli.CreateDeployToken(ctx, tid, *name, *days)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("✓ 已为工具 %s 签发只读独立更新令牌（仅显示一次，请妥善保存）:\n", tid)
+	fmt.Printf("  更新服务器: %s\n", p.GatewayURL)
+	fmt.Printf("  Deploy Token: %s\n", resp.Token)
 	return nil
 }

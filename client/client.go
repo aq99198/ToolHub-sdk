@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -105,15 +106,36 @@ type PrepareRequest struct {
 	FileSize         int64    `json:"file_size"`
 }
 
+type PreviousRelease struct {
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+}
+
 type PrepareResponse struct {
-	OK                 bool   `json:"ok"`
-	SubmissionID       string `json:"submission_id"`
-	UploadURL          string `json:"upload_url"`
-	CommitURL          string `json:"commit_url"`
-	Visibility         string `json:"visibility,omitempty"`
-	RequireReview      bool   `json:"require_review,omitempty"`
-	AutoApprovePublish bool   `json:"auto_approve_publish"`
-	MaxBytes           int64  `json:"max_bytes"`
+	OK                 bool             `json:"ok"`
+	SubmissionID       string           `json:"submission_id"`
+	UploadURL          string           `json:"upload_url"`
+	PatchUploadURL     string           `json:"patch_upload_url,omitempty"`
+	CommitURL          string           `json:"commit_url"`
+	Previous           *PreviousRelease `json:"previous,omitempty"`
+	Visibility         string           `json:"visibility,omitempty"`
+	RequireReview      bool             `json:"require_review,omitempty"`
+	AutoApprovePublish bool             `json:"auto_approve_publish"`
+	MaxBytes           int64            `json:"max_bytes"`
+}
+
+type DeployTokenResponse struct {
+	OK    bool   `json:"ok"`
+	Token string `json:"token"`
+	Item  struct {
+		ID          int64  `json:"id"`
+		ToolID      string `json:"tool_id"`
+		Name        string `json:"name"`
+		TokenPrefix string `json:"token_prefix"`
+		ExpiresAt   string `json:"expires_at"`
+		CreatedBy   string `json:"created_by"`
+		CreatedAt   string `json:"created_at"`
+	} `json:"item"`
 }
 
 type CommitResponse struct {
@@ -188,7 +210,29 @@ func (c *Client) ListTools(ctx context.Context) ([]RemoteTool, error) {
 	return resp.Tools, nil
 }
 
+func (c *Client) CreateDeployToken(ctx context.Context, toolID, name string, expiresDays int) (*DeployTokenResponse, error) {
+	var resp DeployTokenResponse
+	body := map[string]any{
+		"name":         name,
+		"expires_days": expiresDays,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/dev/tools/"+url.PathEscape(toolID)+"/deploy-tokens", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 func (c *Client) Publish(ctx context.Context, prepReq PrepareRequest, filePath string, onProgress func(sent, total int64)) (*CommitResponse, error) {
+	return c.PublishWithPatch(ctx, prepReq, filePath, nil, onProgress)
+}
+
+func (c *Client) PublishWithPatch(
+	ctx context.Context,
+	prepReq PrepareRequest,
+	filePath string,
+	buildPatch func(prevVersion, prevSHA string) (patchPath string, cleanup func(), err error),
+	onProgress func(sent, total int64),
+) (*CommitResponse, error) {
 	fi, err := os.Stat(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("读取待上传文件失败: %w", err)
@@ -204,11 +248,54 @@ func (c *Client) Publish(ctx context.Context, prepReq PrepareRequest, filePath s
 		return nil, err
 	}
 
+	if buildPatch != nil && prepResp.Previous != nil && prepResp.Previous.SHA256 != "" && !strings.EqualFold(prepResp.Previous.SHA256, prepReq.RawSHA256) {
+		if patchPath, cleanup, pErr := buildPatch(prepResp.Previous.Version, prepResp.Previous.SHA256); pErr == nil && patchPath != "" {
+			if cleanup != nil {
+				defer cleanup()
+			}
+			_ = c.uploadPatchStream(ctx, prepResp.SubmissionID, prepResp.Previous.Version, prepResp.Previous.SHA256, patchPath)
+		}
+	}
+
 	var commitResp CommitResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/api/dev/publish/commit/"+prepResp.SubmissionID, map[string]any{}, &commitResp); err != nil {
 		return nil, err
 	}
 	return &commitResp, nil
+}
+
+func (c *Client) uploadPatchStream(ctx context.Context, subID, fromVersion, fromSHA, patchPath string) error {
+	fi, err := os.Stat(patchPath)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(patchPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	u := fmt.Sprintf("%s/api/dev/publish/patch/%s?from_version=%s&from_sha256=%s",
+		c.BaseURL, url.PathEscape(subID), url.QueryEscape(fromVersion), url.QueryEscape(fromSHA))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, f)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = fi.Size()
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	uploadClient := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := uploadClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return fmt.Errorf("上传差分补丁失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
 }
 
 type progressReader struct {

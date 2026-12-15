@@ -202,6 +202,8 @@ func buildGoProjectForPlatform(dir, distDir string, m *manifest.Manifest, target
 		entryName = m.ID
 	}
 	binPath := filepath.Join(distDir, binName)
+	stagePath := binPath + ".build.tmp"
+	_ = os.Remove(stagePath)
 
 	cgoVal := "0"
 	if runtime.GOOS == "darwin" && goos == "darwin" {
@@ -209,13 +211,14 @@ func buildGoProjectForPlatform(dir, distDir string, m *manifest.Manifest, target
 		cgoVal = "1"
 	}
 
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", binPath, mainPkg)
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", stagePath, mainPkg)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED="+cgoVal, "GOOS="+goos, "GOARCH="+goarch)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	fmt.Printf("正在编译 [%s] 可执行文件: %s (v%s, CGO=%s)...\n", targetPlatform, binName, m.Version, cgoVal)
 	if err := cmd.Run(); err != nil {
+		_ = os.Remove(stagePath)
 		if goos == "darwin" && runtime.GOOS != "darwin" {
 			return nil, fmt.Errorf("go build (%s) 失败: %w（提示：若该工具依赖 macOS 原生蓝牙/串口框架 CoreBluetooth/IOKit，需在 macOS 环境下运行 thdev publish --platform %s）", targetPlatform, err, targetPlatform)
 		}
@@ -224,23 +227,32 @@ func buildGoProjectForPlatform(dir, distDir string, m *manifest.Manifest, target
 
 	if runtime.GOOS == "darwin" && goos == "darwin" {
 		// Apple Silicon 必须对 Mach-O 执行临时签名 (ad-hoc signing)，否则下载后直接启动会被系统 SIGKILL
-		signCmd := exec.Command("codesign", "--force", "--sign", "-", binPath)
+		signCmd := exec.Command("codesign", "--force", "--sign", "-", stagePath)
 		signCmd.Stdout = os.Stdout
 		signCmd.Stderr = os.Stderr
 		if err := signCmd.Run(); err != nil {
+			_ = os.Remove(stagePath)
 			return nil, fmt.Errorf("macOS ad-hoc 签名失败: %w", err)
 		}
 	}
 
-	rawSHA, err := fileSHA256(binPath)
+	rawSHA, err := fileSHA256(stagePath)
 	if err != nil {
+		_ = os.Remove(stagePath)
 		return nil, err
 	}
 
 	gzPath := filepath.Join(distDir, gzName)
-	gzSize, err := gzipFile(binPath, gzPath)
+	gzSize, err := gzipFile(stagePath, gzPath)
 	if err != nil {
+		_ = os.Remove(stagePath)
 		return nil, fmt.Errorf("gzip 压缩失败: %w", err)
+	}
+
+	// Atomically promote staged binary to dist/<binName>; if Windows locks a running .exe, skip overwrite gracefully so hot-update release succeeds!
+	if err := os.Rename(stagePath, binPath); err != nil {
+		_ = os.Remove(stagePath)
+		fmt.Printf("  提示: %s 当前正在运行，已跳过直接覆盖（已生成压缩包与更新源，运行中程序可直接热更新）\n", binName)
 	}
 
 	return &buildResult{

@@ -22,6 +22,8 @@ import (
 
 	"github.com/aq99198/ToolHub-sdk/buildinfo"
 	"github.com/aq99198/ToolHub-sdk/bundleupdate"
+	"github.com/aq99198/ToolHub-sdk/hostapi"
+	"github.com/aq99198/ToolHub-sdk/updater"
 )
 
 // Meta describes a ToolHub applet (window defaults, UI card metadata, and runtime dependencies).
@@ -104,12 +106,14 @@ type NativeApplet interface {
 
 // Context provides host capabilities and an isolated DataDir to the applet.
 type Context struct {
-	AppletID   string
-	DataDir    string
-	Standalone bool
-	CatalogURL string
-	PublicKey  string
-	BaseURL    string
+	AppletID    string
+	DataDir     string
+	Standalone  bool
+	CatalogURL  string
+	PublicKey   string
+	BaseURL     string
+	Host        *hostapi.Client
+	Updater     *updater.Manager
 	localBundle *localBundleUpdate
 
 	mu        sync.RWMutex
@@ -124,7 +128,11 @@ func NewContext(id, dataDir string, standalone bool) *Context {
 		AppletID:   id,
 		DataDir:    dataDir,
 		Standalone: standalone,
-		logLogger:  log.New(os.Stderr, fmt.Sprintf("[%s] ", id), log.LstdFlags),
+		Host: hostapi.FromEnv(
+			hostapi.WithAppID(id),
+			hostapi.WithFallbackDataDir(dataDir),
+		),
+		logLogger: log.New(os.Stderr, fmt.Sprintf("[%s] ", id), log.LstdFlags),
 	}
 }
 
@@ -203,6 +211,9 @@ func (c *Context) LoadJSON(filename string, dst any) error {
 type StandaloneOptions struct {
 	Version string
 	IconPNG []byte
+	// Updater configures standalone self-update (optional; even when nil, an updater manager
+	// backed by sidecar update.json is mounted at /_framework/update/*).
+	Updater *updater.Config
 }
 
 // RunStandalone launches a single Applet as an independent Windows executable.
@@ -210,7 +221,7 @@ type StandaloneOptions struct {
 //   - -version / -json flags (works even with -H=windowsgui)
 //   - -web / -listen / -data CLI flags for browser debugging
 //   - Single-instance lock + second-instance window focus
-//   - Secure 127.0.0.1 loopback HTTP server with /_framework/theme.css & /_framework/info
+//   - Secure 127.0.0.1 loopback HTTP server with /_framework/theme.css, /_framework/info, /_framework/update/*
 func RunStandalone(app Applet, opts StandaloneOptions) error {
 	if handled, err := bundleupdate.HandleStartup(); handled || err != nil {
 		return err
@@ -225,6 +236,9 @@ func RunStandalone(app Applet, opts StandaloneOptions) error {
 		return nil
 	}
 
+	// Wait for previous instance exit during self-update and clean up leftover *.old binaries.
+	updater.HandleStartupLifecycle()
+
 	webMode := flag.Bool("web", false, "仅启动本机浏览器调试服务（不弹桌面窗口）")
 	listenAddr := flag.String("listen", "127.0.0.1:0", "Web 模式监听地址（仅允许回环地址）")
 	dataFlag := flag.String("data", "", "本地数据目录（默认在程序同级 data/<id>）")
@@ -237,6 +251,40 @@ func RunStandalone(app Applet, opts StandaloneOptions) error {
 	}
 	actx := NewContext(meta.ID, dataDir, true)
 	actx.localBundle = newLocalBundleUpdate(app, meta, exePath, *webMode)
+
+	// Initialize standalone self-updater (supports sidecar update.json next to executable or in DataDir).
+	var updCfg updater.Config
+	if opts.Updater != nil {
+		updCfg = *opts.Updater
+	}
+	if updCfg.ToolID == "" {
+		updCfg.ToolID = meta.ID
+	}
+	if updCfg.CurrentVersion == "" {
+		updCfg.CurrentVersion = meta.Version
+	}
+	if updCfg.ConfigPath == "" {
+		sidecar := filepath.Join(filepath.Dir(exePath), updater.DefaultConfigFileName)
+		if _, err := os.Stat(sidecar); err == nil {
+			updCfg.ConfigPath = sidecar
+		} else {
+			updCfg.ConfigPath = filepath.Join(dataDir, updater.DefaultConfigFileName)
+		}
+	}
+	var server *http.Server
+	origBeforeRestart := updCfg.BeforeRestart
+	updCfg.BeforeRestart = func() {
+		if origBeforeRestart != nil {
+			origBeforeRestart()
+		}
+		if server != nil {
+			_ = server.Close()
+		}
+		if !*webMode {
+			mygo.App.Quit()
+		}
+	}
+	actx.Updater = updater.NewManager(updCfg)
 
 	webApp, isWeb := app.(WebApplet)
 	handlerApp, isHandler := app.(HandlerProvider)
@@ -251,7 +299,27 @@ func RunStandalone(app Applet, opts StandaloneOptions) error {
 	}
 	defer func() { _ = app.Close() }()
 
-	var server *http.Server
+	if actx.Updater != nil {
+		go func() {
+			time.Sleep(2 * time.Second)
+			runOnce := func() {
+				st := actx.Updater.Status()
+				if !st.Config.Configured || !st.Config.AutoCheckOnStart || st.Busy {
+					return
+				}
+				checkCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_, _ = actx.Updater.Check(checkCtx)
+			}
+			runOnce()
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				runOnce()
+			}
+		}()
+	}
+
 	var appURL string
 	if usesWeb {
 		var err error
@@ -386,16 +454,92 @@ func registerFrameworkAPI(mux *http.ServeMux, meta Meta, actx *Context) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"meta":       meta,
-			"build":      buildinfo.Current(meta.ID, meta.Name, meta.Version),
-			"standalone": actx.Standalone,
-			"data_dir":   actx.DataDir,
+			"meta":                meta,
+			"build":               buildinfo.Current(meta.ID, meta.Name, meta.Version),
+			"standalone":          actx.Standalone,
+			"data_dir":            actx.DataDir,
 			"local_bundle_update": actx.localBundle != nil,
+			"host_api_connected":  actx.Host != nil && actx.Host.Connected(),
 		})
 	})
+	registerFrameworkHostBridge(mux, actx)
 	if actx.localBundle != nil {
 		mux.HandleFunc("/_framework/update/local-bundle", actx.localBundle.serve(actx))
 	}
+
+	writeJSON := func(w http.ResponseWriter, status int, payload any) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(payload)
+	}
+
+	mux.HandleFunc("/_framework/update/status", func(w http.ResponseWriter, r *http.Request) {
+		if actx.Updater == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, actx.Updater.Status())
+	})
+
+	mux.HandleFunc("/_framework/update/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodPut {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		if actx.Updater == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "当前模式未启用独立自更新"})
+			return
+		}
+		var req struct {
+			Source           string `json:"source"`
+			URL              string `json:"url"`
+			Token            string `json:"token"`
+			ClearToken       bool   `json:"clear_token"`
+			AutoCheckOnStart *bool  `json:"auto_check_on_start"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求格式错误: " + err.Error()})
+			return
+		}
+		if _, err := actx.Updater.UpdateConfig(req.Source, req.URL, req.Token, req.ClearToken, req.AutoCheckOnStart); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, actx.Updater.Status())
+	})
+
+	mux.HandleFunc("/_framework/update/check", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		if actx.Updater == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "当前模式未启用独立自更新"})
+			return
+		}
+		if _, err := actx.Updater.Check(r.Context()); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "status": actx.Updater.Status()})
+			return
+		}
+		writeJSON(w, http.StatusOK, actx.Updater.Status())
+	})
+
+	mux.HandleFunc("/_framework/update/apply", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		if actx.Updater == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "当前模式未启用独立自更新"})
+			return
+		}
+		if err := actx.Updater.ApplyAndRestart(r.Context()); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "status": actx.Updater.Status()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true, "status": actx.Updater.Status()})
+	})
 }
 
 // SecureLoopbackMiddleware enforces X-Content-Type-Options, expected Host, and same-origin
