@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -210,6 +211,88 @@ func (c *Context) LoadJSON(filename string, dst any) error {
 	return json.Unmarshal(b, dst)
 }
 
+// ResolveDataDir determines the writable persistent data directory for an applet:
+//  1. Explicit -data CLI flag
+//  2. TOOLHUB_DATA_DIR environment variable (set by ToolHub host outside the app install dir)
+//  3. Portable fallback <exeDir>/data/<appID>
+//
+// When switching to an empty TOOLHUB_DATA_DIR for the first time, existing files under
+// <exeDir>/data/<appID> are migrated automatically so updates never lose user data.
+func ResolveDataDir(flagDir, appID, exePath string) string {
+	if d := strings.TrimSpace(flagDir); d != "" {
+		return d
+	}
+	legacy := filepath.Join(filepath.Dir(exePath), "data", appID)
+	if envDir := strings.TrimSpace(os.Getenv("TOOLHUB_DATA_DIR")); envDir != "" {
+		migrateLegacyDataDirIfEmpty(legacy, envDir)
+		return envDir
+	}
+	return legacy
+}
+
+func migrateLegacyDataDirIfEmpty(legacyDir, targetDir string) {
+	if strings.EqualFold(filepath.Clean(legacyDir), filepath.Clean(targetDir)) {
+		return
+	}
+	legacyEntries, err := os.ReadDir(legacyDir)
+	if err != nil || len(legacyEntries) == 0 {
+		return
+	}
+	if targetEntries, err := os.ReadDir(targetDir); err == nil && len(targetEntries) > 0 {
+		return
+	}
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return
+	}
+	for _, entry := range legacyEntries {
+		src := filepath.Join(legacyDir, entry.Name())
+		dst := filepath.Join(targetDir, entry.Name())
+		if err := os.Rename(src, dst); err != nil {
+			_ = copyEntryRecursive(src, dst)
+		}
+	}
+}
+
+func copyEntryRecursive(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := copyEntryRecursive(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
 type StandaloneOptions struct {
 	Version        string
 	IconPNG        []byte
@@ -249,10 +332,7 @@ func RunStandalone(app Applet, opts StandaloneOptions) error {
 	flag.Parse()
 
 	exePath, _ := os.Executable()
-	dataDir := strings.TrimSpace(*dataFlag)
-	if dataDir == "" {
-		dataDir = filepath.Join(filepath.Dir(exePath), "data", meta.ID)
-	}
+	dataDir := ResolveDataDir(*dataFlag, meta.ID, exePath)
 	actx := NewContext(meta.ID, dataDir, true)
 	actx.localBundle = newLocalBundleUpdate(app, meta, exePath, *webMode)
 

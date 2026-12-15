@@ -60,6 +60,14 @@ const frameworkToolHubJS = `(function(){
     apps: {
       list: async () => (await call('/apps', undefined, 'GET')).apps || [],
       open: (id, force_new) => call('/apps/open', { id, force_new: !!force_new })
+    },
+    cloudSync: {
+      status: () => call('/cloudsync/status', undefined, 'GET'),
+      list: (namespace) => call('/cloudsync/list', { namespace }),
+      get: (namespace, id) => call('/cloudsync/get', { namespace, id }),
+      put: (namespace, id, payload) => call('/cloudsync/put', { namespace, id, ...(payload || {}) }),
+      delete: (namespace, id) => call('/cloudsync/delete', { namespace, id }),
+      revisions: (namespace, id) => call('/cloudsync/revisions', { namespace, id })
     }
   };
 })();
@@ -249,6 +257,114 @@ func registerFrameworkHostBridge(mux *http.ServeMux, actx *Context) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"docs": docs})
+	})
+
+	mux.HandleFunc("/_framework/host/cloudsync/status", func(w http.ResponseWriter, r *http.Request) {
+		st, err := host.CloudSync.Status(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	mux.HandleFunc("/_framework/host/cloudsync/list", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Namespace string `json:"namespace"` }
+		if r.Method == http.MethodPost && r.Body != nil && r.ContentLength != 0 {
+			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
+		} else {
+			req.Namespace = r.URL.Query().Get("namespace")
+		}
+		res, err := host.CloudSync.List(r.Context(), req.Namespace)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/_framework/host/cloudsync/get", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Namespace string `json:"namespace"`
+			ID        string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		doc, err := host.CloudSync.Get(r.Context(), req.Namespace, req.ID)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, doc)
+	})
+
+	mux.HandleFunc("/_framework/host/cloudsync/put", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+			return
+		}
+		var req struct {
+			Namespace string                 `json:"namespace"`
+			ID        string                 `json:"id"`
+			Entry     hostapi.CloudSyncEntry `json:"entry"`
+			Content   json.RawMessage        `json:"content"`
+			BaseHash  string                 `json:"base_hash"`
+			Force     bool                   `json:"force"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		entry, err := host.CloudSync.Put(r.Context(), req.Namespace, req.ID, hostapi.CloudSyncPutRequest{
+			Entry:    req.Entry,
+			Content:  req.Content,
+			BaseHash: req.BaseHash,
+			Force:    req.Force,
+		})
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entry": entry})
+	})
+
+	mux.HandleFunc("/_framework/host/cloudsync/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+			return
+		}
+		var req struct {
+			Namespace string `json:"namespace"`
+			ID        string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := host.CloudSync.Delete(r.Context(), req.Namespace, req.ID); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/_framework/host/cloudsync/revisions", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Namespace string `json:"namespace"`
+			ID        string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		items, err := host.CloudSync.ListRevisions(r.Context(), req.Namespace, req.ID)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
 	})
 
 	mux.HandleFunc("/_framework/host/dialog/open", func(w http.ResponseWriter, r *http.Request) {

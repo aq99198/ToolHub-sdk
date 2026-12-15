@@ -78,6 +78,7 @@ type Client struct {
 	Window    *WindowAPI
 	Apps      *AppsAPI
 	SSO       *SSOAPI
+	CloudSync *CloudSyncAPI
 }
 
 // FromEnv builds a Host API client from ToolHub's injected process environment variables.
@@ -116,6 +117,7 @@ func New(baseURL, token string, opts ...Option) *Client {
 	c.Window = &WindowAPI{c: c}
 	c.Apps = &AppsAPI{c: c}
 	c.SSO = &SSOAPI{c: c}
+	c.CloudSync = &CloudSyncAPI{c: c}
 	return c
 }
 
