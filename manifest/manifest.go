@@ -22,6 +22,8 @@ type WindowConfig struct {
 	MinWidth        int    `json:"min_width,omitempty"`
 	MinHeight       int    `json:"min_height,omitempty"`
 	BackgroundColor string `json:"background_color,omitempty"`
+	TitleBarStyle   string `json:"titlebar_style,omitempty"`
+	TitleBarHeight  int    `json:"titlebar_height,omitempty"`
 	SingleInstance  bool   `json:"single_instance,omitempty"`
 	RunAsAdmin      bool   `json:"run_as_admin,omitempty"`
 }

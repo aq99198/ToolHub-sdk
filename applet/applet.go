@@ -43,6 +43,8 @@ type Meta struct {
 	MinWidth         int      `json:"min_width,omitempty"`
 	MinHeight        int      `json:"min_height,omitempty"`
 	BackgroundColor  string   `json:"background_color,omitempty"`
+	TitleBarStyle    string   `json:"titlebar_style,omitempty"`  // "default" | "hidden" | "hiddenInset"
+	TitleBarHeight   int      `json:"titlebar_height,omitempty"` // custom integrated titlebar height in DIPs (e.g. 52)
 	RunAsAdmin       bool     `json:"run_as_admin,omitempty"`
 	SingleInstance   bool     `json:"single_instance,omitempty"`
 	RequiredRuntimes []string `json:"required_runtimes,omitempty"`
@@ -209,8 +211,10 @@ func (c *Context) LoadJSON(filename string, dst any) error {
 }
 
 type StandaloneOptions struct {
-	Version string
-	IconPNG []byte
+	Version        string
+	IconPNG        []byte
+	TitleBarStyle  string
+	TitleBarHeight int
 	// Updater configures standalone self-update (optional; even when nil, an updater manager
 	// backed by sidecar update.json is mounted at /_framework/update/*).
 	Updater *updater.Config
@@ -362,6 +366,14 @@ func RunStandalone(app Applet, opts StandaloneOptions) error {
 	})
 
 	mygo.App.WhenReady(func() {
+		tbStyle := strings.TrimSpace(opts.TitleBarStyle)
+		if tbStyle == "" {
+			tbStyle = strings.TrimSpace(meta.TitleBarStyle)
+		}
+		tbHeight := opts.TitleBarHeight
+		if tbHeight <= 0 {
+			tbHeight = meta.TitleBarHeight
+		}
 		wopts := mygo.WindowOptions{
 			Title:           fmt.Sprintf("%s v%s", meta.Name, meta.Version),
 			Width:           meta.Width,
@@ -369,6 +381,8 @@ func RunStandalone(app Applet, opts StandaloneOptions) error {
 			MinWidth:        meta.MinWidth,
 			MinHeight:       meta.MinHeight,
 			BackgroundColor: meta.BackgroundColor,
+			TitleBarStyle:   mygo.TitleBarStyle(tbStyle),
+			TitleBarHeight:  tbHeight,
 			StateKey:        "applet-" + meta.ID,
 		}
 		if usesWeb {
