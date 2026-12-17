@@ -31,6 +31,14 @@ type ScanDevice struct {
 	ManufacturerData map[string]string `json:"manufacturer_data,omitempty"`
 }
 
+// ScanDeviceWithServiceData is returned only by ScanWithServiceData.
+type ScanDeviceWithServiceData struct {
+	ScanDevice
+	// ServiceData maps lowercase, full service UUIDs to the advertised payload
+	// without the UUID. An empty map means no data, nil means an older bridge.
+	ServiceData map[string][]byte `json:"service_data"`
+}
+
 type ConnectResult struct {
 	SessionID string `json:"session_id"`
 	Address   string `json:"address"`
@@ -117,6 +125,24 @@ func (c *Client) Scan(ctx context.Context, duration time.Duration) ([]ScanDevice
 	}
 	if err := c.doJSON(ctx, "/api/ble-bridge/scan", map[string]any{
 		"duration_ms": int(duration / time.Millisecond),
+	}, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Devices, nil
+}
+
+// ScanWithServiceData requests the optional payloads. Legacy bridges ignore
+// the request field and leave ServiceData nil.
+func (c *Client) ScanWithServiceData(ctx context.Context, duration time.Duration) ([]ScanDeviceWithServiceData, error) {
+	if duration <= 0 {
+		duration = 4 * time.Second
+	}
+	var resp struct {
+		Devices []ScanDeviceWithServiceData `json:"devices"`
+	}
+	if err := c.doJSON(ctx, "/api/ble-bridge/scan", map[string]any{
+		"duration_ms":          int(duration / time.Millisecond),
+		"include_service_data": true,
 	}, &resp); err != nil {
 		return nil, err
 	}

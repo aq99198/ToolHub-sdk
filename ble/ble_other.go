@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 type nativeClient struct {
 	mu      sync.Mutex
+	scanMu  sync.Mutex
 	adapter *bluetooth.Adapter
 	enabled bool
 	found   map[string]bluetooth.ScanResult
@@ -27,7 +29,7 @@ var (
 	sharedClient *nativeClient
 )
 
-func newPlatformClient() (Client, error) {
+func newPlatformClient() (ServiceDataClient, error) {
 	sharedOnce.Do(func() {
 		sharedClient = &nativeClient{
 			adapter: bluetooth.DefaultAdapter,
@@ -64,6 +66,34 @@ func (c *nativeClient) ensureAdapter() error {
 }
 
 func (c *nativeClient) Scan(ctx context.Context, duration time.Duration) ([]Device, error) {
+	return c.scan(ctx, duration, nil)
+}
+
+func (c *nativeClient) ScanWithServiceData(ctx context.Context, duration time.Duration) ([]DeviceWithServiceData, error) {
+	data := make(map[string]map[string][]byte)
+	devices, err := c.scan(ctx, duration, data)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DeviceWithServiceData, 0, len(devices))
+	for _, d := range devices {
+		payloads := data[strings.ToLower(d.Address)]
+		if payloads == nil {
+			payloads = make(map[string][]byte)
+		}
+		out = append(out, DeviceWithServiceData{Device: d, ServiceData: payloads})
+	}
+	return out, nil
+}
+
+func (c *nativeClient) scan(ctx context.Context, duration time.Duration, serviceData map[string]map[string][]byte) ([]Device, error) {
+	if !c.scanMu.TryLock() {
+		return nil, fmt.Errorf("蓝牙扫描正在进行中")
+	}
+	defer c.scanMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := c.ensureAdapter(); err != nil {
 		return nil, err
 	}
@@ -72,15 +102,31 @@ func (c *nativeClient) Scan(ctx context.Context, duration time.Duration) ([]Devi
 	}
 	var rmu sync.Mutex
 	results := make(map[string]Device)
+	var finishObserver func() error
+	if serviceData != nil {
+		// Scan responses may arrive before the main callback reports a name.
+		var err error
+		finishObserver, err = observeServiceData(func(key, uuid string, payload []byte) {
+			rmu.Lock()
+			defer rmu.Unlock()
+			if serviceData != nil {
+				mergeServiceData(serviceData, key, uuid, payload)
+			}
+		})
+		if err != nil {
+			return nil, fmt.Errorf("启动蓝牙 Service Data 监听失败: %w", err)
+		}
+	}
 
-	timer := time.AfterFunc(duration, func() { _ = c.adapter.StopScan() })
-	defer timer.Stop()
-	go func() {
-		<-ctx.Done()
-		_ = c.adapter.StopScan()
-	}()
-
-	err := c.adapter.Scan(func(_ *bluetooth.Adapter, sr bluetooth.ScanResult) {
+	var ready chan struct{}
+	var first sync.Once
+	if runtime.GOOS == "windows" {
+		ready = make(chan struct{})
+	}
+	onResult := func(_ *bluetooth.Adapter, sr bluetooth.ScanResult) {
+		if ready != nil {
+			first.Do(func() { close(ready) })
+		}
 		addr := strings.TrimSpace(sr.Address.String())
 		if addr == "" {
 			return
@@ -106,7 +152,15 @@ func (c *nativeClient) Scan(ctx context.Context, duration time.Duration) ([]Devi
 
 		rmu.Lock()
 		prev, ok := results[key]
-		name := strings.TrimSpace(sr.LocalName())
+		var name string
+		if sr.AdvertisementPayload != nil {
+			name = strings.TrimSpace(sr.LocalName())
+			if serviceData != nil {
+				for _, elem := range sr.ServiceData() {
+					mergeServiceData(serviceData, key, elem.UUID.String(), elem.Data)
+				}
+			}
+		}
 		if name == "" && ok {
 			name = prev.Name
 		}
@@ -124,8 +178,14 @@ func (c *nativeClient) Scan(ctx context.Context, duration time.Duration) ([]Devi
 			ManufacturerData: mfg,
 		}
 		rmu.Unlock()
-	})
-	if err != nil && ctx.Err() == nil && !strings.Contains(strings.ToLower(err.Error()), "stop") {
+	}
+	err := runScan(ctx, duration, ready, func() error { return c.adapter.Scan(onResult) }, c.adapter.StopScan)
+	if finishObserver != nil {
+		if observerErr := finishObserver(); observerErr != nil && err == nil {
+			return nil, observerErr
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -134,6 +194,8 @@ func (c *nativeClient) Scan(ctx context.Context, duration time.Duration) ([]Devi
 	for _, d := range results {
 		list = append(list, d)
 	}
+	// Ignore any final in-flight callback after handing the maps to the caller.
+	serviceData = nil
 	rmu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].RSSI > list[j].RSSI })
 	return list, nil

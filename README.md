@@ -44,6 +44,30 @@ thdev dev
 thdev publish
 ```
 
+## 蓝牙广播 Service Data
+
+普通扫描继续使用 `ble.NewClient()` 和 `Scan()`，返回原有的 `[]ble.Device`。只有 `ScanWithServiceData()` 才会额外读取广播 Service Data。Windows 上辅助监听启动失败或提前停止时，扩展扫描返回错误。
+
+`ble.DeviceWithServiceData.ServiceData` 按小写完整 UUID 索引，值为去掉 UUID 后的原始字节。16 位和 32 位 UUID 会展开为标准的 128 位 UUID。同一轮扫描内按设备地址和 UUID 合并广播与扫描响应，同一 UUID 保留最后收到的值。
+
+```go
+client, err := ble.NewServiceDataClient()
+if err != nil {
+    return err
+}
+devices, err := client.ScanWithServiceData(ctx, 5*time.Second)
+if err != nil {
+    return err
+}
+for _, d := range devices {
+    if data, ok := d.ServiceData["0000180f-0000-1000-8000-00805f9b34fb"]; ok {
+        fmt.Printf("%s %x\n", d.Address, data)
+    }
+}
+```
+
+macOS 桥接的 `POST /api/ble-bridge/scan` 只在请求带有 `"include_service_data": true` 时才在每个设备上追加 `service_data`，例如 `{"service_data":{"0000180f-0000-1000-8000-00805f9b34fb":"AQI="}}`。JSON 用 Base64 编码，Go 调用方直接读取 `[]byte`。空对象表示本次没有数据，旧版桥接缺少该字段时 SDK 返回 `nil`。设备私有字段由业务工具解析。
+
 ## 常用命令一览
 
 | 命令 | 说明 |

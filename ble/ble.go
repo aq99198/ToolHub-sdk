@@ -15,6 +15,14 @@ type Device struct {
 	ManufacturerData map[string]string `json:"manufacturer_data,omitempty"`
 }
 
+// DeviceWithServiceData extends a scan result without changing Device or its JSON.
+type DeviceWithServiceData struct {
+	Device
+	// ServiceData maps lowercase, full service UUIDs to the advertised payload
+	// without the UUID. An empty map means no data, nil means an older bridge.
+	ServiceData map[string][]byte `json:"service_data"`
+}
+
 // Service describes a discovered GATT service and its characteristic UUIDs.
 type Service struct {
 	UUID            string   `json:"uuid"`
@@ -61,5 +69,17 @@ type Client interface {
 
 // NewClient returns the unified cross-platform BLE client for the current OS.
 func NewClient() (Client, error) {
+	return newPlatformClient()
+}
+
+// ServiceDataClient opts into reading service data on a per-scan basis.
+// Scan and Connect retain the same behavior as on Client.
+type ServiceDataClient interface {
+	Client
+	ScanWithServiceData(ctx context.Context, duration time.Duration) ([]DeviceWithServiceData, error)
+}
+
+// NewServiceDataClient provides ScanWithServiceData without extending Client.
+func NewServiceDataClient() (ServiceDataClient, error) {
 	return newPlatformClient()
 }

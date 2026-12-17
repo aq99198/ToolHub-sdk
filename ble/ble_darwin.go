@@ -14,7 +14,7 @@ type darwinClient struct {
 	bridge *blebridge.Client
 }
 
-func newPlatformClient() (Client, error) {
+func newPlatformClient() (ServiceDataClient, error) {
 	c, err := blebridge.FromEnv()
 	if err != nil {
 		return nil, err
@@ -29,13 +29,19 @@ func (c *darwinClient) Scan(ctx context.Context, duration time.Duration) ([]Devi
 	}
 	out := make([]Device, 0, len(list))
 	for _, d := range list {
-		out = append(out, Device{
-			Address:          d.Address,
-			Name:             d.Name,
-			RSSI:             d.RSSI,
-			ServiceUUIDs:     d.ServiceUUIDs,
-			ManufacturerData: d.ManufacturerData,
-		})
+		out = append(out, Device(d))
+	}
+	return out, nil
+}
+
+func (c *darwinClient) ScanWithServiceData(ctx context.Context, duration time.Duration) ([]DeviceWithServiceData, error) {
+	list, err := c.bridge.ScanWithServiceData(ctx, duration)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DeviceWithServiceData, 0, len(list))
+	for _, d := range list {
+		out = append(out, DeviceWithServiceData{Device: Device(d.ScanDevice), ServiceData: d.ServiceData})
 	}
 	return out, nil
 }
