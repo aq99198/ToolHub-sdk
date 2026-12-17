@@ -67,6 +67,13 @@ type Client interface {
 	Connect(ctx context.Context, address string) (Session, error)
 }
 
+// TimeoutConnector is an optional capability of Windows clients. The timeout
+// applies to this connection's link wait only. WinRT cannot interrupt that wait,
+// so cancellation closes a late connection before returning the context error.
+type TimeoutConnector interface {
+	ConnectWithTimeout(ctx context.Context, address string, timeout time.Duration) (Session, error)
+}
+
 // NewClient returns the unified cross-platform BLE client for the current OS.
 func NewClient() (Client, error) {
 	return newPlatformClient()

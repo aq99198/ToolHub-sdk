@@ -202,6 +202,10 @@ func (c *nativeClient) scan(ctx context.Context, duration time.Duration, service
 }
 
 func (c *nativeClient) Connect(_ context.Context, address string) (Session, error) {
+	return c.connect(address, bluetooth.ConnectionParams{})
+}
+
+func (c *nativeClient) connect(address string, params bluetooth.ConnectionParams) (Session, error) {
 	if err := c.ensureAdapter(); err != nil {
 		return nil, err
 	}
@@ -224,7 +228,7 @@ func (c *nativeClient) Connect(_ context.Context, address string) (Session, erro
 		target = bluetooth.Address{MACAddress: bluetooth.MACAddress{MAC: mac}}
 	}
 
-	dev, err := c.adapter.Connect(target, bluetooth.ConnectionParams{})
+	dev, err := c.adapter.Connect(target, params)
 	if err != nil {
 		return nil, fmt.Errorf("连接蓝牙设备失败: %w", err)
 	}
