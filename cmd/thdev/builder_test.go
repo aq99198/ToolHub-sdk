@@ -71,3 +71,29 @@ func TestScaffoldGoWebProjectFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestScaffoldGoNativeProjectUsesDeskUI(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "native-demo")
+	m := &manifest.Manifest{
+		Type:     "go-native",
+		ID:       "native-demo",
+		Name:     "原生桌面示例",
+		Version:  "1.0.0",
+		Category: "通用工具",
+		Summary:  "基于 deskui 的开箱即用原生界面",
+	}
+	if err := scaffoldProject(dir, m); err != nil {
+		t.Fatalf("scaffoldProject go-native failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "main.go"))
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	src := string(raw)
+	if !strings.Contains(src, sdkModulePath+"/deskui") || !strings.Contains(src, "deskui.Shell(") {
+		t.Fatalf("expected go-native starter to use deskui.Shell, got:\n%s", src)
+	}
+	if strings.Contains(src, "c.Column(") {
+		t.Fatalf("legacy broken c.Column API should be removed from go-native template")
+	}
+}

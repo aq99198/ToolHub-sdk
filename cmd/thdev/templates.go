@@ -239,11 +239,15 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"[[.SDKModule]]/applet"
+	"[[.SDKModule]]/deskui"
 )
 
 type myNativeApplet struct {
-	ctx   *applet.Context
-	count int
+	ctx          *applet.Context
+	activeNav    string
+	count        int
+	darkOverride int // 0=跟随系统 1=浅色 2=深色
+	presetIdx    int // 0=极简蓝 1=深空青 2=沉稳翠 3=活力橙
 }
 
 func (a *myNativeApplet) Meta() applet.Meta {
@@ -255,14 +259,17 @@ func (a *myNativeApplet) Meta() applet.Meta {
 		Summary:        "[[.Summary]]",
 		Author:         "[[.Author]]",
 		Mode:           "native",
-		Width:          840,
-		Height:         560,
+		Width:          1040,
+		Height:         680,
+		MinWidth:       820,
+		MinHeight:      540,
 		SingleInstance: true,
 	}
 }
 
 func (a *myNativeApplet) Init(ctx *applet.Context) error {
 	a.ctx = ctx
+	a.activeNav = "home"
 	return nil
 }
 
@@ -270,18 +277,90 @@ func (a *myNativeApplet) Close() error {
 	return nil
 }
 
+func (a *myNativeApplet) activePreset() string {
+	switch a.presetIdx {
+	case 1:
+		return deskui.PresetTeal
+	case 2:
+		return deskui.PresetEmerald
+	case 3:
+		return deskui.PresetAmber
+	default:
+		return deskui.PresetBlue
+	}
+}
+
 func (a *myNativeApplet) View(c *ui.Context) {
-	c.Column(func() {
-		c.Text("[[.Name]]")
-		c.Text(fmt.Sprintf("当前计数: %d", a.count))
-		if c.Button("点击 +1") {
-			a.count++
+	if a.activeNav == "" {
+		a.activeNav = "home"
+	}
+	dark := c.Theme().Dark
+	if a.darkOverride == 1 {
+		dark = false
+	} else if a.darkOverride == 2 {
+		dark = true
+	}
+	p := deskui.ApplyTheme(c, dark, a.activePreset())
+
+	deskui.Shell(c, p, deskui.ShellConfig{
+		Title:      "[[.Name]]",
+		Subtitle:   "[[.Summary]]",
+		Version:    "[[.Version]]",
+		LogoIcon:   deskui.IconSparkles,
+		StatusText: "本地就绪",
+		StatusTone: deskui.ToneSuccess,
+		NavItems: []deskui.NavItem{
+			{ID: "home", Label: "工作台", Icon: deskui.IconHome, Badge: fmt.Sprintf("%d", a.count), Section: "核心工作区"},
+			{ID: "settings", Label: "偏好设置", Icon: deskui.IconSettings, Section: "系统与外观"},
+		},
+		Selected: &a.activeNav,
+		OnToggleTheme: func() {
+			if dark {
+				a.darkOverride = 1
+			} else {
+				a.darkOverride = 2
+			}
+		},
+		SidebarFooter: func() {
+			deskui.InfoCard(c, p, deskui.ToneSuccess, deskui.IconShield, "本地离线运行", "纯原生 Go+MyGo 界面，零浏览器依赖、零黑框弹窗。")
+		},
+	}, func() {
+		if a.activeNav == "settings" {
+			deskui.PageTitle(c, p, "偏好与外观", "内置浅色丝绸 / 深色曜石与四套品牌配色", nil)
+			deskui.Card(c, p, 8, 18, func() {
+				ui.Column(c).Children(func() {
+					deskui.SettingRow(c, p, "外观模式", "默认跟随系统，也可手动锁定浅色或深色", func() {
+						ui.Segmented(c, &a.darkOverride, "跟随系统", "浅色", "深色")
+					})
+					ui.Divider(c)
+					deskui.SettingRow(c, p, "品牌主题配色", "实时切换全局主色调与卡片强调色", func() {
+						ui.Segmented(c, &a.presetIdx, "极简蓝", "深空青", "沉稳翠", "活力橙")
+					})
+				})
+			})
+			ui.Spacer(c).Grow(1)
+		} else {
+			deskui.PageTitle(c, p, "[[.Name]]", "[[.Summary]]", func() {
+				if ui.PrimaryButton(c, "点击 +1").Clicked() {
+					a.count++
+				}
+			})
+			ui.Row(c).Gap(10).Children(func() {
+				deskui.KPICard(c, p, "示例计数", fmt.Sprintf("%d", a.count), "点击右上角按钮更新", deskui.ToneBrand, deskui.IconCheckCircle)
+				deskui.KPICard(c, p, "运行形态", "原生 GPU", "零浏览器 / 零黑框", deskui.ToneSuccess, deskui.IconShield)
+			})
+			deskui.Card(c, p, 14, 16, func() {
+				deskui.EmptyState(c, p, deskui.IconInbox, "在这里开始构建业务功能", "所有 UI 外壳、主题配色与图标均已由 ToolHub-sdk/deskui 天然提供", "重置计数", func() {
+					a.count = 0
+				})
+			}).Grow(1)
 		}
+		deskui.StatusBar(c, p, "已就绪 · 直接基于 ToolHub-sdk/deskui 扩展业务页面即可", false, false, "v[[.Version]]")
 	})
 }
 
 func main() {
-	if err := applet.RunStandalone(&myNativeApplet{}, applet.StandaloneOptions{}); err != nil {
+	if err := applet.RunStandalone(&myNativeApplet{}, applet.StandaloneOptions{Version: "[[.Version]]"}); err != nil {
 		log.Fatal(err)
 	}
 }

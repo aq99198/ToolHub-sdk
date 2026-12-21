@@ -147,3 +147,11 @@ macOS 下主程序自动注入环境变量 `TOOLHUB_BLE_BRIDGE` 与 `TOOLHUB_BLE
 - `POST /api/ble-bridge/write`：`{"session_id": "...", "service_uuid": "...", "characteristic_uuid": "...", "data_base64": "...", "without_response": false}`
 - `POST /api/ble-bridge/disconnect`：`{"session_id": "..."}`
 - `GET  /api/ble-bridge/events?session_id=...&token=...`：SSE 实时推送 `notify` 与 `disconnected` 事件
+
+## 5. 内置纯原生桌面框架（`deskui` · 开箱即用）
+
+从 `v0.5.0` 起，`go-native` 工具可直接导入 `github.com/aq99198/ToolHub-sdk/deskui`（无需复制 `ui_kit.go` 或手写样式）：
+- **主题与配色**：`p := deskui.ApplyTheme(c, dark, deskui.PresetBlue)`（可选 `PresetBlue` / `PresetTeal` / `PresetEmerald` / `PresetAmber`，自动适配浅色丝绸 / 深色曜石双主题）。
+- **整套桌面外壳**：`deskui.Shell(c, p, deskui.ShellConfig{...}, content)`（52px 顶栏 + `StatusPill` + `CircleIconBtn` 主题钮 + 212px 左侧分组导航栏 + 底部 `InfoCard`）。
+- **常用组件**：`PageTitle`、`Card`、`FileTile`、`KPICard`（`tnum` 等宽数字）、`Badge`、`DotBadge`、`EmptyState`、`InspectorStrip`、`Banner`、`SettingRow`、`StatusBar` 及 18 枚矢量图标（`IconTable` / `IconHome` / `IconHistory` / `IconSettings` / `IconShield` 等）。
+- `thdev init --type go-native` 默认即生成基于 `deskui.Shell` 的可运行多页面框架。
