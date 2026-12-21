@@ -247,17 +247,20 @@ import (
 	"fmt"
 	"log"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"[[.SDKModule]]/applet"
 	"[[.SDKModule]]/deskui"
 )
 
 type myNativeApplet struct {
-	ctx          *applet.Context
-	activeNav    string
-	count        int
-	darkOverride int // 0=跟随宿主/系统 1=浅色 2=深色
-	presetIdx    int // -1=跟随宿主默认 0=极简蓝 1=深空青 2=沉稳翠 3=活力橙
+	ctx             *applet.Context
+	win             *mygo.Window
+	activeNav       string
+	count           int
+	darkOverride    int // 0=跟随宿主/系统 1=浅色 2=深色
+	lastAppliedDark int
+	presetIdx       int // -1=跟随宿主默认 0=极简蓝 1=深空青 2=沉稳翠 3=活力橙
 }
 
 func (a *myNativeApplet) Meta() applet.Meta {
@@ -273,8 +276,35 @@ func (a *myNativeApplet) Meta() applet.Meta {
 		Height:         680,
 		MinWidth:       820,
 		MinHeight:      540,
+		TitleBarStyle:  string(mygo.TitleBarHiddenInset),
+		TitleBarHeight: 52,
 		SingleInstance: true,
 	}
+}
+
+func (a *myNativeApplet) ConfigureWindow(w *mygo.Window) {
+	a.win = w
+	a.syncWindowChrome(deskui.InitialDark(mygo.Theme.IsDark()))
+}
+
+func (a *myNativeApplet) syncWindowChrome(dark bool) {
+	if a.win == nil {
+		return
+	}
+	st := 1
+	src := mygo.ThemeLight
+	bg := "#ffffff"
+	if dark {
+		st = 2
+		src = mygo.ThemeDark
+		bg = "#0f131a"
+	}
+	if a.lastAppliedDark == st {
+		return
+	}
+	a.lastAppliedDark = st
+	a.win.SetWindowButtonsTheme(src)
+	_ = a.win.SetBackgroundColor(bg)
 }
 
 func (a *myNativeApplet) Init(ctx *applet.Context) error {
@@ -320,6 +350,7 @@ func (a *myNativeApplet) View(c *ui.Context) {
 	} else if a.darkOverride == 2 {
 		dark = true
 	}
+	a.syncWindowChrome(dark)
 	p := deskui.ApplyTheme(c, dark, a.activePreset())
 
 	deskui.Shell(c, p, deskui.ShellConfig{

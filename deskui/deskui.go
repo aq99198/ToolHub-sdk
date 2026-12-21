@@ -312,10 +312,23 @@ func Shell(c *ui.Context, p Palette, cfg ShellConfig, content func()) ui.Element
 	if sbWidth <= 0 {
 		sbWidth = 212
 	}
+	bar := c.TitleBar()
+	topH := float32(52)
+	if bar.Height > topH {
+		topH = bar.Height
+	}
+	padL := float32(16)
+	if bar.Left > 0 {
+		padL = bar.Left + 12
+	}
+	padR := float32(16)
+	if bar.Right > 0 {
+		padR = bar.Right + 10
+	}
 	return ui.Column(c).Fill().Background(p.Canvas).Children(func() {
 		ui.Row(c).
-			Height(52).
-			Padding(0, 16).
+			Height(topH).
+			Padding(0, padR, 0, padL).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Gap(12).
@@ -323,6 +336,7 @@ func Shell(c *ui.Context, p Palette, cfg ShellConfig, content func()) ui.Element
 			BorderWidth(0, 0, 1, 0).
 			BorderColor(p.Divider).
 			Shrink(0).
+			DragWindow().
 			Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).Shrink(1).Children(func() {
 					logo := cfg.LogoIcon
