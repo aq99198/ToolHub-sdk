@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -48,8 +49,8 @@ func validateBuildResult(res *buildResult, m *manifest.Manifest) error {
 	}
 	lowName := strings.ToLower(res.OriginalFilename)
 	if res.TargetPlatform == "any" {
-		if res.PackageType != "web" {
-			return fmt.Errorf("平台 any 仅允许 Web 工具，当前形态为 %s", res.PackageType)
+		if res.PackageType != "web" && res.PackageType != "deskapp" {
+			return fmt.Errorf("平台 any 仅允许 web 或 deskapp 工具，当前形态为 %s", res.PackageType)
 		}
 	} else if strings.HasPrefix(res.TargetPlatform, "windows/") {
 		if res.PackageType == "bin" {
@@ -110,6 +111,16 @@ func buildProjectForPlatforms(dir string, m *manifest.Manifest, onlyPlatform str
 			results = append(results, res)
 		}
 		return results, nil
+	case "deskapp":
+		res, err := buildDeskAppProject(dir, distDir, m)
+		if err != nil {
+			return nil, err
+		}
+		res.TargetPlatform = "any"
+		if err := validateBuildResult(res, m); err != nil {
+			return nil, err
+		}
+		return []*buildResult{res}, nil
 	case "web":
 		res, err := buildWebProject(dir, distDir, m)
 		if err != nil {
@@ -211,7 +222,13 @@ func buildGoProjectForPlatform(dir, distDir string, m *manifest.Manifest, target
 		cgoVal = "1"
 	}
 
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", stagePath, mainPkg)
+	buildArgs := []string{"build", "-trimpath"}
+	if m.Type == "go-native" {
+		// Pure native MyGo GPU tools never use inspector, WebView2, or built-in downloader (~0.8MB raw savings, zero runtime risk).
+		buildArgs = append(buildArgs, "-tags", "mygo_noinspector,mygo_nowebview,mygo_nodownload")
+	}
+	buildArgs = append(buildArgs, "-ldflags", ldflags, "-o", stagePath, mainPkg)
+	cmd := exec.Command("go", buildArgs...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED="+cgoVal, "GOOS="+goos, "GOARCH="+goarch)
 	cmd.Stdout = os.Stdout
@@ -365,6 +382,75 @@ func buildWebProject(dir, distDir string, m *manifest.Manifest) (*buildResult, e
 		PackageType:      "web",
 		Compressed:       "",
 		Entry:            entryRel,
+		RawSHA256:        rawSHA,
+		UploadSize:       fi.Size(),
+	}, nil
+}
+
+func buildDeskAppProject(dir, distDir string, m *manifest.Manifest) (*buildResult, error) {
+	specPath := filepath.Join(dir, "app.json")
+	rawSpec, err := os.ReadFile(specPath)
+	if err != nil {
+		return nil, fmt.Errorf("找不到 deskapp 清单文件 app.json: %w", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rawSpec, &parsed); err != nil {
+		return nil, fmt.Errorf("app.json 格式无效: %w", err)
+	}
+	if _, ok := parsed["title"]; !ok {
+		return nil, fmt.Errorf("app.json 缺少 title 字段")
+	}
+
+	var files []string
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		if d.IsDir() {
+			base := d.Name()
+			if slashRel == ".agents" || base == ".git" || base == "node_modules" || (base == "dist" && filepath.Clean(p) == filepath.Clean(distDir)) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		base := d.Name()
+		if base == ".gitignore" || base == "AGENTS.md" || strings.HasSuffix(strings.ToLower(base), ".log") {
+			return nil
+		}
+		files = append(files, slashRel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("deskapp 项目目录为空")
+	}
+
+	zipName := fmt.Sprintf("%s-%s.deskapp.zip", m.ID, m.Version)
+	zipPath := filepath.Join(distDir, zipName)
+	if err := zipFileList(dir, files, zipPath); err != nil {
+		return nil, fmt.Errorf("打包 deskapp zip 失败: %w", err)
+	}
+	rawSHA, err := fileSHA256(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Stat(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	return &buildResult{
+		UploadFile:       zipPath,
+		OriginalFilename: zipName,
+		PackageType:      "deskapp",
+		Compressed:       "",
+		Entry:            "app.json",
 		RawSHA256:        rawSHA,
 		UploadSize:       fi.Size(),
 	}, nil

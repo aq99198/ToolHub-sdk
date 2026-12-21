@@ -23,6 +23,33 @@ func TestBuildPaletteAllPresetsLightAndDark(t *testing.T) {
 	}
 }
 
+func TestInitialThemeAndPresetFromEnv(t *testing.T) {
+	t.Setenv("AGENTHUB_THEME", "")
+	t.Setenv("AGENTHUB_ACCENT", "")
+	if !InitialDark(true) || InitialDark(false) {
+		t.Fatalf("expected InitialDark to fall back to systemDark when env is unset")
+	}
+	if got := InitialPreset(); got != PresetBlue {
+		t.Fatalf("expected default preset %q, got %q", PresetBlue, got)
+	}
+	t.Setenv("AGENTHUB_THEME", "light")
+	t.Setenv("AGENTHUB_ACCENT", "teal")
+	if InitialDark(true) {
+		t.Fatalf("expected light theme override from env")
+	}
+	if got := InitialPreset(); got != PresetTeal {
+		t.Fatalf("expected teal preset override from env, got %q", got)
+	}
+	t.Setenv("AGENTHUB_THEME", "dark")
+	t.Setenv("AGENTHUB_ACCENT", "invalid-preset")
+	if !InitialDark(false) {
+		t.Fatalf("expected dark theme override from env")
+	}
+	if got := InitialPreset(); got != PresetBlue {
+		t.Fatalf("expected invalid accent to fall back to %q, got %q", PresetBlue, got)
+	}
+}
+
 func TestShellAndComponentsRenderHeadlessly(t *testing.T) {
 	nav := "home"
 	dark := false

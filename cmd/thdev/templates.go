@@ -52,6 +52,9 @@ func scaffoldProject(dir string, m *manifest.Manifest) error {
 	}
 
 	switch m.Type {
+	case "deskapp":
+		files["app.json"] = tmplDeskAppJSON
+		files["main.js"] = tmplDeskAppJS
 	case "go-web":
 		files["go.mod"] = tmplGoMod
 		files["main.go"] = tmplGoWebMain
@@ -246,8 +249,8 @@ type myNativeApplet struct {
 	ctx          *applet.Context
 	activeNav    string
 	count        int
-	darkOverride int // 0=跟随系统 1=浅色 2=深色
-	presetIdx    int // 0=极简蓝 1=深空青 2=沉稳翠 3=活力橙
+	darkOverride int // 0=跟随宿主/系统 1=浅色 2=深色
+	presetIdx    int // -1=跟随宿主默认 0=极简蓝 1=深空青 2=沉稳翠 3=活力橙
 }
 
 func (a *myNativeApplet) Meta() applet.Meta {
@@ -270,6 +273,16 @@ func (a *myNativeApplet) Meta() applet.Meta {
 func (a *myNativeApplet) Init(ctx *applet.Context) error {
 	a.ctx = ctx
 	a.activeNav = "home"
+	switch deskui.InitialPreset() {
+	case deskui.PresetTeal:
+		a.presetIdx = 1
+	case deskui.PresetEmerald:
+		a.presetIdx = 2
+	case deskui.PresetAmber:
+		a.presetIdx = 3
+	default:
+		a.presetIdx = 0
+	}
 	return nil
 }
 
@@ -294,7 +307,7 @@ func (a *myNativeApplet) View(c *ui.Context) {
 	if a.activeNav == "" {
 		a.activeNav = "home"
 	}
-	dark := c.Theme().Dark
+	dark := deskui.InitialDark(c.Theme().Dark)
 	if a.darkOverride == 1 {
 		dark = false
 	} else if a.darkOverride == 2 {
@@ -449,6 +462,82 @@ pre {
   border-radius: 8px;
   overflow: auto;
   font-size: 12.5px;
+}
+`
+
+const tmplDeskAppJSON = `{
+  "title": "[[.Name]]",
+  "subtitle": "[[.Summary]]",
+  "version": "[[.Version]]",
+  "preset": "blue",
+  "width": 1000,
+  "height": 660,
+  "min_width": 760,
+  "min_height": 500,
+  "status_text": "极轻原生就绪",
+  "status_tone": "success",
+  "footer_title": "宿主共享原生 GPU",
+  "footer_desc": "零 Go 编译器依赖、包体积仅数 KB，渲染效果与原生 exe 完全一致。",
+  "nav": [
+    { "id": "home", "label": "工作台", "icon": "home", "section": "核心工作区" },
+    { "id": "settings", "label": "偏好设置", "icon": "settings", "section": "系统与外观" }
+  ]
+}
+`
+
+const tmplDeskAppJS = `function init(host) {
+  return {
+    count: 0,
+    note: "",
+    status: "已就绪 · 宿主共享 MyGo + deskui 原生 GPU 引擎（包体积仅数 KB）",
+    statusErr: false
+  };
+}
+
+function onAction(action, payload, state, host) {
+  if (action === "inc") {
+    state.count = (state.count || 0) + 1;
+    state.status = "计数已更新为 " + state.count;
+    state.statusErr = false;
+  } else if (action === "reset") {
+    state.count = 0;
+    state.note = "";
+    state.status = "已重置状态";
+    state.statusErr = false;
+  } else if (action === "copy") {
+    host.clipboardWrite("计数=" + state.count + " " + (state.note || ""));
+    state.status = "已复制结果到剪贴板";
+    state.statusErr = false;
+  }
+  return state;
+}
+
+function render(state) {
+  return {
+    status: state.status || "",
+    status_err: !!state.statusErr,
+    nav_badges: { home: String(state.count || 0) },
+    pages: {
+      home: [
+        { type: "page_title", title: "[[.Name]]", desc: "[[.Summary]]", actions: [
+          { type: "button", label: "复制结果", action: "copy" },
+          { type: "primary_button", label: "计数 +1", action: "inc" }
+        ]},
+        { type: "row", gap: 10, children: [
+          { type: "kpi", label: "当前计数", value: String(state.count || 0), hint: "点击右上角更新", tone: "brand", icon: "check" },
+          { type: "kpi", label: "运行模式", value: "极轻原生", hint: "共享宿主 GPU 引擎", tone: "success", icon: "shield" }
+        ]},
+        { type: "card", grow: 1, children: [
+          { type: "text_input", bind: "note", placeholder: "输入备注文本，点击复制结果…" },
+          { type: "empty", icon: "inbox", title: "在这里构建你的业务界面", desc: "只需编辑 app.json + main.js，打包体积仅数 KB，跨 Win/macOS/Linux 免编译分发", action_label: "重置示例", action: "reset" }
+        ]}
+      ],
+      settings: [
+        { type: "page_title", title: "偏好设置", desc: "自动跟随 AgentHub 主题与极简蓝主色" },
+        { type: "banner", tone: "brand", badge: "DeskApp Runtime", text: "由 AgentHub 内置 Go+MyGo + deskui 原生引擎驱动，零浏览器、零黑框弹窗。" }
+      ]
+    }
+  };
 }
 `
 

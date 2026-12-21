@@ -97,3 +97,35 @@ func TestScaffoldGoNativeProjectUsesDeskUI(t *testing.T) {
 		t.Fatalf("legacy broken c.Column API should be removed from go-native template")
 	}
 }
+
+func TestScaffoldAndBuildDeskAppProject(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "lite-demo")
+	m := &manifest.Manifest{
+		Type:     "deskapp",
+		ID:       "lite-demo",
+		Name:     "极轻原生示例",
+		Version:  "1.0.0",
+		Category: "效率工具",
+		Summary:  "数 KB 跨四端宿主共享原生 GUI",
+	}
+	if err := scaffoldProject(dir, m); err != nil {
+		t.Fatalf("scaffoldProject deskapp failed: %v", err)
+	}
+	loaded, err := manifest.Load(dir)
+	if err != nil {
+		t.Fatalf("manifest.Load deskapp failed: %v", err)
+	}
+	if len(loaded.Platforms) != 1 || loaded.Platforms[0] != "any" {
+		t.Fatalf("expected deskapp default platforms=[any], got %v", loaded.Platforms)
+	}
+	res, err := buildProject(dir, loaded)
+	if err != nil {
+		t.Fatalf("buildProject deskapp failed: %v", err)
+	}
+	if res.PackageType != "deskapp" || res.TargetPlatform != "any" || res.Entry != "app.json" {
+		t.Fatalf("unexpected deskapp build result: %+v", res)
+	}
+	if res.UploadSize <= 0 || res.UploadSize > 64*1024 {
+		t.Fatalf("expected tiny deskapp package (<64KB), got %d bytes", res.UploadSize)
+	}
+}

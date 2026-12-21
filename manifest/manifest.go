@@ -42,7 +42,7 @@ type WebConfig struct {
 // Manifest describes a ToolHub applet project (Go+MyGo desktop app or pure Web tool).
 type Manifest struct {
 	Schema    int          `json:"schema,omitempty"`
-	Type      string       `json:"type"` // "go-web" | "go-native" | "web" | "generic"
+	Type      string       `json:"type"` // "deskapp" | "go-web" | "go-native" | "web" | "generic"
 	ID        string       `json:"id"`
 	Name      string       `json:"name"`
 	Version   string       `json:"version"`
@@ -117,7 +117,7 @@ func (m *Manifest) Normalize() {
 	}
 	// Normalize platforms list with backwards-compatible defaults
 	if len(m.Platforms) == 0 {
-		if m.Type == "web" {
+		if m.Type == "web" || m.Type == "deskapp" {
 			m.Platforms = []string{"any"}
 		} else {
 			m.Platforms = []string{"windows/amd64"}
@@ -139,9 +139,9 @@ func (m *Manifest) Normalize() {
 
 func (m *Manifest) Validate() error {
 	switch m.Type {
-	case "go-web", "go-native", "web", "generic":
+	case "deskapp", "go-web", "go-native", "web", "generic":
 	default:
-		return fmt.Errorf("不支持的 type %q（可选: go-web / go-native / web / generic）", m.Type)
+		return fmt.Errorf("不支持的 type %q（可选: deskapp / go-native / go-web / web / generic）", m.Type)
 	}
 	if !ValidateID(m.ID) {
 		return fmt.Errorf("工具 id %q 无效：需为 2~48 位小写字母、数字、点、下划线或连字符，且以字母或数字开头", m.ID)
@@ -210,11 +210,11 @@ func (m *Manifest) ValidatePlatforms() error {
 		if !IsValidPlatform(p) {
 			return fmt.Errorf("无效的目标平台 %q（可选: %s）", p, strings.Join(ValidPlatforms, " / "))
 		}
-		if m.Type == "web" && p != "any" {
-			return fmt.Errorf("Web 工具天然跨三端，platforms 应声明为 [\"any\"]，不能填 %q", p)
+		if (m.Type == "web" || m.Type == "deskapp") && p != "any" {
+			return fmt.Errorf("%s 工具天然跨三端，platforms 应声明为 [\"any\"]，不能填 %q", m.Type, p)
 		}
-		if m.Type != "web" && p == "any" {
-			return errors.New("原生桌面工具不能声明 platforms=[\"any\"]，请明确指定支持端（如 windows/amd64、darwin/arm64、linux/amd64）")
+		if m.Type != "web" && m.Type != "deskapp" && p == "any" {
+			return errors.New("原生二进制工具不能声明 platforms=[\"any\"]，请明确指定支持端（如 windows/amd64、darwin/arm64、linux/amd64）")
 		}
 	}
 	if m.Type == "generic" {

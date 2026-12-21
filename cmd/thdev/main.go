@@ -92,7 +92,7 @@ func printUsage() {
   thdev install   安装当前发行版 CLI，并同步当前开发项目的 Skill
   thdev update-local  从 Windows 单飞 ZIP 更新已关闭的本机程序
   thdev skills sync  同步项目目录下的 ToolHub 开发 Skill
-  thdev init      初始化新工具项目（支持 go-web / go-native / web）
+  thdev init      初始化新工具项目（支持 deskapp / go-native / go-web / web）
   thdev auth      配置或查看本机开发者授权码（也可在 PC 端一键写入）
   thdev whoami    验证授权码并查看当前开发者身份与审核策略
   thdev list      查看我有权维护的云端工具与当前版本
@@ -126,7 +126,7 @@ func promptLine(r *bufio.Reader, label, def string) string {
 func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	profile := fs.String("profile", credentials.DefaultProfile, "Core 下载使用的开发者配置档")
-	typ := fs.String("type", "", "项目形态: go-web | go-native | web")
+	typ := fs.String("type", "", "项目形态: deskapp | go-native | go-web | web")
 	id := fs.String("id", "", "工具唯一 ID（小写字母/数字/连字符，如 uart-sniffer）")
 	name := fs.String("name", "", "工具显示名称")
 	category := fs.String("category", "通用工具", "工具分类")
@@ -138,7 +138,7 @@ func runInit(args []string) error {
 
 	reader := bufio.NewReader(os.Stdin)
 	if strings.TrimSpace(*typ) == "" {
-		*typ = promptLine(reader, "项目形态 (go-web / go-native / web)", "go-web")
+		*typ = promptLine(reader, "项目形态 (deskapp / go-native / go-web / web)", "deskapp")
 	}
 	if strings.TrimSpace(*id) == "" {
 		*id = promptLine(reader, "工具 ID (小写字母/数字/连字符)", "my-tool")
@@ -587,7 +587,7 @@ func runPublish(args []string) error {
 			idx+1, len(results), res.TargetPlatform, res.OriginalFilename, float64(res.UploadSize)/1048576)
 
 		platSlug := strings.ReplaceAll(res.TargetPlatform, "/", "-")
-		isZipPkg := res.PackageType == "zip" || (res.PackageType == "web" && strings.HasSuffix(strings.ToLower(res.OriginalFilename), ".zip"))
+		isZipPkg := res.PackageType == "zip" || res.PackageType == "deskapp" || (res.PackageType == "web" && strings.HasSuffix(strings.ToLower(res.OriginalFilename), ".zip"))
 		isBinPkg := res.PackageType == "exe" || res.PackageType == "bin"
 		rawCacheDir := ""
 		curRawPath := ""

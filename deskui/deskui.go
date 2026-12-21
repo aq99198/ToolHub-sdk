@@ -6,6 +6,7 @@
 package deskui
 
 import (
+	"os"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -30,6 +31,31 @@ const (
 	PresetEmerald = "emerald" // 财务沉稳翠
 	PresetAmber   = "amber"   // 活力暖橙
 )
+
+// InitialDark resolves the default dark-mode setting for a deskui tool.
+// When launched from AgentHub/ToolHub, AGENTHUB_THEME ("light" | "dark") takes priority
+// so child tools match the host window seamlessly; otherwise it falls back to systemDark.
+func InitialDark(systemDark bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTHUB_THEME"))) {
+	case "light":
+		return false
+	case "dark":
+		return true
+	default:
+		return systemDark
+	}
+}
+
+// InitialPreset resolves the default brand accent preset for a deskui tool.
+// Honors AGENTHUB_ACCENT when valid and defaults to PresetBlue to match AgentHub.
+func InitialPreset() string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENTHUB_ACCENT"))) {
+	case PresetBlue, PresetTeal, PresetEmerald, PresetAmber:
+		return strings.ToLower(strings.TrimSpace(os.Getenv("AGENTHUB_ACCENT")))
+	default:
+		return PresetBlue
+	}
+}
 
 // Palette holds cohesive light/dark surface, border, ink, shadow, and semantic accent tokens.
 type Palette struct {
