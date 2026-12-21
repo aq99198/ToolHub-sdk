@@ -324,7 +324,7 @@ func Shell(c *ui.Context, p Palette, cfg ShellConfig, content func()) ui.Element
 			BorderColor(p.Divider).
 			Shrink(0).
 			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).Shrink(1).Children(func() {
 					logo := cfg.LogoIcon
 					if logo == nil {
 						logo = IconSparkles
@@ -525,7 +525,7 @@ func InfoCard(c *ui.Context, p Palette, tone Tone, icon *ui.SVG, title, desc str
 					if icon != nil {
 						ui.Icon(c, icon).Size(13, 13).TextColor(fg).Shrink(0)
 					}
-					ui.Text(c, title).FontSize(11.5).FontWeight(700).SingleLine().TextColor(fg)
+					ui.Text(c, title).FontSize(11.5).FontWeight(700).SingleLine().Ellipsis("…").TextColor(fg)
 				})
 				if desc != "" {
 					ui.Text(c, desc).FontSize(10.5).LineHeight(1.38).TextColor(p.Muted)
@@ -652,11 +652,11 @@ func KPICard(c *ui.Context, p Palette, title, value, hint string, tone Tone, ico
 		Shadow(0, 2, 8, 0, p.ShadowCard).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, title).FontSize(11.5).FontWeight(600).SingleLine().TextColor(p.Muted)
-					ui.Text(c, value).FontSize(22).FontWeight(700).FontFeatures("tnum").SingleLine().TextColor(fg)
+				ui.Column(c).Gap(2).Grow(1).Shrink(1).Children(func() {
+					ui.Text(c, title).FontSize(11.5).FontWeight(600).SingleLine().Ellipsis("…").TextColor(p.Muted)
+					ui.Text(c, value).FontSize(22).FontWeight(700).FontFeatures("tnum").SingleLine().Ellipsis("…").TextColor(fg)
 					if hint != "" {
-						ui.Text(c, hint).FontSize(10.5).SingleLine().TextColor(p.Muted)
+						ui.Text(c, hint).FontSize(10.5).SingleLine().Ellipsis("…").TextColor(p.Muted)
 					}
 				})
 				if icon != nil {

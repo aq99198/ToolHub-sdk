@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -387,18 +388,134 @@ func buildWebProject(dir, distDir string, m *manifest.Manifest) (*buildResult, e
 	}, nil
 }
 
+type deskAppSpec struct {
+	Title     string `json:"title"`
+	Width     int    `json:"width,omitempty"`
+	Height    int    `json:"height,omitempty"`
+	MinWidth  int    `json:"min_width,omitempty"`
+	MinHeight int    `json:"min_height,omitempty"`
+	Preset    string `json:"preset,omitempty"`
+	Nav       []struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	} `json:"nav,omitempty"`
+}
+
+func validateDeskAppJS(raw []byte) error {
+	src := strings.TrimSpace(string(raw))
+	if src == "" {
+		return nil
+	}
+	// Lightweight lexer-level delimiter check to catch truncated/broken JS before upload.
+	var stack []rune
+	inStr := rune(0)
+	escaped := false
+	inLineComment := false
+	inBlockComment := false
+	runes := []rune(src)
+	for i := 0; i < len(runes); i++ {
+		ch := runes[i]
+		next := rune(0)
+		if i+1 < len(runes) {
+			next = runes[i+1]
+		}
+		if inLineComment {
+			if ch == '\n' {
+				inLineComment = false
+			}
+			continue
+		}
+		if inBlockComment {
+			if ch == '*' && next == '/' {
+				inBlockComment = false
+				i++
+			}
+			continue
+		}
+		if inStr != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == inStr {
+				inStr = 0
+			}
+			continue
+		}
+		if ch == '/' && next == '/' {
+			inLineComment = true
+			i++
+			continue
+		}
+		if ch == '/' && next == '*' {
+			inBlockComment = true
+			i++
+			continue
+		}
+		if ch == '"' || ch == '\'' || ch == '`' {
+			inStr = ch
+			continue
+		}
+		switch ch {
+		case '(', '{', '[':
+			stack = append(stack, ch)
+		case ')', '}', ']':
+			if len(stack) == 0 {
+				return fmt.Errorf("main.js 语法检查未通过：存在多余的闭合符号 %q", ch)
+			}
+			top := stack[len(stack)-1]
+			if (ch == ')' && top != '(') || (ch == '}' && top != '{') || (ch == ']' && top != '[') {
+				return fmt.Errorf("main.js 语法检查未通过：括号不匹配 %q / %q", top, ch)
+			}
+			stack = stack[:len(stack)-1]
+		}
+	}
+	if inStr != 0 {
+		return fmt.Errorf("main.js 语法检查未通过：字符串引号未闭合")
+	}
+	if inBlockComment {
+		return fmt.Errorf("main.js 语法检查未通过：块注释未闭合")
+	}
+	if len(stack) > 0 {
+		return fmt.Errorf("main.js 语法检查未通过：存在未闭合的 %q", stack[len(stack)-1])
+	}
+	return nil
+}
+
 func buildDeskAppProject(dir, distDir string, m *manifest.Manifest) (*buildResult, error) {
 	specPath := filepath.Join(dir, "app.json")
 	rawSpec, err := os.ReadFile(specPath)
 	if err != nil {
 		return nil, fmt.Errorf("找不到 deskapp 清单文件 app.json: %w", err)
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal(rawSpec, &parsed); err != nil {
+	rawSpec = bytes.TrimPrefix(rawSpec, []byte{0xEF, 0xBB, 0xBF})
+	var spec deskAppSpec
+	if err := json.Unmarshal(rawSpec, &spec); err != nil {
 		return nil, fmt.Errorf("app.json 格式无效: %w", err)
 	}
-	if _, ok := parsed["title"]; !ok {
-		return nil, fmt.Errorf("app.json 缺少 title 字段")
+	if strings.TrimSpace(spec.Title) == "" {
+		return nil, fmt.Errorf("app.json 缺少有效的 title 字段")
+	}
+	if spec.Preset != "" {
+		switch strings.ToLower(strings.TrimSpace(spec.Preset)) {
+		case "blue", "teal", "emerald", "amber":
+		default:
+			return nil, fmt.Errorf("app.json preset 无效: %q（可选 blue / teal / emerald / amber）", spec.Preset)
+		}
+	}
+	for _, n := range spec.Nav {
+		if strings.TrimSpace(n.ID) == "" || strings.TrimSpace(n.Label) == "" {
+			return nil, fmt.Errorf("app.json nav 项必须同时包含非空 id 与 label")
+		}
+	}
+	if rawJS, jsErr := os.ReadFile(filepath.Join(dir, "main.js")); jsErr == nil {
+		if err := validateDeskAppJS(rawJS); err != nil {
+			return nil, err
+		}
 	}
 
 	var files []string
@@ -411,16 +528,25 @@ func buildDeskAppProject(dir, distDir string, m *manifest.Manifest) (*buildResul
 			return err
 		}
 		slashRel := filepath.ToSlash(rel)
+		if slashRel == "." {
+			return nil
+		}
+		base := d.Name()
 		if d.IsDir() {
-			base := d.Name()
-			if slashRel == ".agents" || base == ".git" || base == "node_modules" || (base == "dist" && filepath.Clean(p) == filepath.Clean(distDir)) {
+			if strings.HasPrefix(base, ".") || base == "node_modules" || (base == "dist" && filepath.Clean(p) == filepath.Clean(distDir)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		base := d.Name()
-		if base == ".gitignore" || base == "AGENTS.md" || strings.HasSuffix(strings.ToLower(base), ".log") {
+		low := strings.ToLower(base)
+		// Strictly exclude tool manifests, docs, hidden/secret files, logs, backups, and symlinks.
+		if strings.HasPrefix(base, ".") || base == manifest.FileName || base == "AGENTS.md" ||
+			strings.HasSuffix(low, ".log") || strings.HasSuffix(low, ".bak") || strings.HasSuffix(low, ".tmp") ||
+			strings.HasSuffix(low, ".exe") || strings.HasSuffix(low, ".zip") {
 			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("安全拦截：deskapp 项目不允许包含符号链接 %s", slashRel)
 		}
 		files = append(files, slashRel)
 		return nil
@@ -552,14 +678,24 @@ func zipFileList(rootDir string, relFiles []string, dstZip string, executables .
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	ok := false
+	defer func() {
+		out.Close()
+		if !ok {
+			_ = os.Remove(dstZip)
+		}
+	}()
 	zw := zip.NewWriter(out)
 	for _, rel := range relFiles {
 		srcPath := filepath.Join(rootDir, filepath.FromSlash(rel))
-		info, err := os.Stat(srcPath)
+		info, err := os.Lstat(srcPath)
 		if err != nil {
 			zw.Close()
 			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			zw.Close()
+			return fmt.Errorf("安全拦截：拒绝打包符号链接 %s", rel)
 		}
 		hdr, err := zip.FileInfoHeader(info)
 		if err != nil {
@@ -590,7 +726,11 @@ func zipFileList(rootDir string, relFiles []string, dstZip string, executables .
 			return cpErr
 		}
 	}
-	return zw.Close()
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 func fileSHA256(path string) (string, error) {

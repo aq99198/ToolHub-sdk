@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -76,7 +77,13 @@ func scaffoldProject(dir string, m *manifest.Manifest) error {
 			return err
 		}
 		var out strings.Builder
-		t, err := template.New(rel).Delims("[[", "]]").Parse(rawTmpl)
+		funcs := template.FuncMap{
+			"jsq": func(s string) string {
+				b, _ := json.Marshal(s)
+				return string(b)
+			},
+		}
+		t, err := template.New(rel).Delims("[[", "]]").Funcs(funcs).Parse(rawTmpl)
 		if err != nil {
 			return fmt.Errorf("解析模板 %s 失败: %w", rel, err)
 		}
@@ -466,9 +473,9 @@ pre {
 `
 
 const tmplDeskAppJSON = `{
-  "title": "[[.Name]]",
-  "subtitle": "[[.Summary]]",
-  "version": "[[.Version]]",
+  "title": [[jsq .Name]],
+  "subtitle": [[jsq .Summary]],
+  "version": [[jsq .Version]],
   "preset": "blue",
   "width": 1000,
   "height": 660,
@@ -519,7 +526,7 @@ function render(state) {
     nav_badges: { home: String(state.count || 0) },
     pages: {
       home: [
-        { type: "page_title", title: "[[.Name]]", desc: "[[.Summary]]", actions: [
+        { type: "page_title", title: [[jsq .Name]], desc: [[jsq .Summary]], actions: [
           { type: "button", label: "复制结果", action: "copy" },
           { type: "primary_button", label: "计数 +1", action: "inc" }
         ]},
@@ -534,7 +541,9 @@ function render(state) {
       ],
       settings: [
         { type: "page_title", title: "偏好设置", desc: "自动跟随 AgentHub 主题与极简蓝主色" },
-        { type: "banner", tone: "brand", badge: "DeskApp Runtime", text: "由 AgentHub 内置 Go+MyGo + deskui 原生引擎驱动，零浏览器、零黑框弹窗。" }
+        { type: "banner", tone: "brand", badge: "DeskApp Runtime", text: "由 AgentHub 内置 Go+MyGo + deskui 原生引擎驱动，零浏览器、零黑框弹窗。" },
+        { type: "card", children: [{ type: "theme_controls" }] },
+        { type: "spacer", grow: 1 }
       ]
     }
   };

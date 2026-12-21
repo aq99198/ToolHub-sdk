@@ -132,8 +132,9 @@ func runInit(args []string) error {
 	category := fs.String("category", "通用工具", "工具分类")
 	summary := fs.String("summary", "", "一句话功能简介")
 	author := fs.String("author", "", "作者署名")
-	platforms := fs.String("platforms", "", "目标支持端（逗号分隔，如 windows/amd64,darwin/arm64,linux/amd64；web 默认 any）")
+	platforms := fs.String("platforms", "", "目标支持端（逗号分隔，如 windows/amd64,darwin/arm64,linux/amd64；deskapp/web 默认 any）")
 	dir := fs.String("dir", "", "输出目录（默认使用工具 ID）")
+	force := fs.Bool("force", false, "允许覆盖非空目标目录中已有文件")
 	_ = fs.Parse(args)
 
 	reader := bufio.NewReader(os.Stdin)
@@ -183,6 +184,11 @@ func runInit(args []string) error {
 	if m.Type == "go-web" || m.Type == "go-native" {
 		if _, err := hostCore(*profile); err != nil {
 			return err
+		}
+	}
+	if !*force {
+		if entries, rErr := os.ReadDir(outDir); rErr == nil && len(entries) > 0 {
+			return fmt.Errorf("目标目录 %s 非空，为防止覆盖已有文件已中止（如需强制覆盖请传 --force）", outDir)
 		}
 	}
 	if err := scaffoldProject(outDir, m); err != nil {
@@ -354,6 +360,38 @@ func runDev(args []string) error {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	switch m.Type {
+	case "deskapp":
+		hostBin := strings.TrimSpace(os.Getenv("AGENTHUB_BIN"))
+		if hostBin == "" {
+			if p, err := exec.LookPath("AgentHub.exe"); err == nil {
+				hostBin = p
+			} else if p, err := exec.LookPath("AgentHub"); err == nil {
+				hostBin = p
+			}
+		}
+		if hostBin == "" {
+			home, _ := os.UserHomeDir()
+			for _, cand := range []string{
+				filepath.Join(home, "AppData", "Local", "Programs", "AgentHub", "AgentHub.exe"),
+				filepath.Join(home, "AppData", "Local", "AgentHub", "AgentHub.exe"),
+			} {
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					hostBin = cand
+					break
+				}
+			}
+		}
+		if hostBin == "" {
+			return fmt.Errorf("未找到 AgentHub 宿主程序，请设置 AGENTHUB_BIN=/path/to/AgentHub.exe 后重试 thdev dev")
+		}
+		tmpData := filepath.Join(os.TempDir(), "thdev-deskapp-dev-"+m.ID)
+		_ = os.MkdirAll(tmpData, 0o755)
+		cmd := exec.Command(hostBin, "--run-deskapp", "--dir", absDir, "--data-dir", tmpData, "--tool-id", m.ID)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		fmt.Printf("[%s v%s] 启动 deskapp 本地预览 (%s)...\n", m.Name, m.Version, hostBin)
+		return cmd.Run()
+
 	case "go-web", "go-native":
 		if target := releasedSDKVersion(); target != "" && !*noSDKUpgrade {
 			if message, err := upgradeSDK(absDir, m.Go.MainPkg, target); err != nil {
@@ -766,6 +804,7 @@ func findCachedPrevZip(rawCacheDir, absDir, toolID, prevVer, platSlug, prevSHA s
 		candidates = append(candidates,
 			filepath.Join(filepath.Dir(absDir), stem, stem+".zip"),
 			filepath.Join(absDir, "dist", stem, stem+".zip"),
+			filepath.Join(absDir, "dist", fmt.Sprintf("%s-%s.deskapp.zip", toolID, prevVer)),
 		)
 	}
 	for _, base := range []string{filepath.Dir(absDir), filepath.Join(absDir, "dist")} {
@@ -775,12 +814,13 @@ func findCachedPrevZip(rawCacheDir, absDir, toolID, prevVer, platSlug, prevSHA s
 		}
 		prefix := toolID + "-"
 		for _, e := range entries {
-			if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
-				continue
-			}
-			cand := filepath.Join(base, e.Name(), e.Name()+".zip")
-			if fi, err := os.Stat(cand); err == nil && fi.Size() > 0 {
-				candidates = append(candidates, cand)
+			if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+				cand := filepath.Join(base, e.Name(), e.Name()+".zip")
+				if fi, err := os.Stat(cand); err == nil && fi.Size() > 0 {
+					candidates = append(candidates, cand)
+				}
+			} else if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(strings.ToLower(e.Name()), ".deskapp.zip") {
+				candidates = append(candidates, filepath.Join(base, e.Name()))
 			}
 		}
 	}
