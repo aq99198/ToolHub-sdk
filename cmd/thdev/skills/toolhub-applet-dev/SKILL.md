@@ -100,7 +100,7 @@ thdev publish --dir dist/my-uart-tool-1.0.0-windows-amd64
 }
 ```
 
-- **合法 `platforms`**：`windows/amd64`、`darwin/arm64`、`darwin/amd64`、`linux/amd64`、`any`（仅 `type: "web"` 允许使用 `["any"]`）。
+- **合法 `platforms`**：`windows/amd64`、`darwin/arm64`、`darwin/amd64`、`linux/amd64`、`any`（`type: "web"` 或 `type: "deskapp"` 须声明为 `["any"]`）。
 - **密级 `visibility`**：`restricted`（默认受控）、`confidential`（高密级，默认拦截研发全员，含 `高密级` 标签会自动升密）、`public`（公开，非管理员需加 `--review` 审批）。
 
 ## 3. 统一串口 API（零 CGO 跨三端）
@@ -154,4 +154,22 @@ macOS 下主程序自动注入环境变量 `TOOLHUB_BLE_BRIDGE` 与 `TOOLHUB_BLE
 - **主题与配色**：`p := deskui.ApplyTheme(c, dark, deskui.PresetBlue)`（可选 `PresetBlue` / `PresetTeal` / `PresetEmerald` / `PresetAmber`，自动适配浅色丝绸 / 深色曜石双主题）。
 - **整套桌面外壳**：`deskui.Shell(c, p, deskui.ShellConfig{...}, content)`（52px 顶栏 + `StatusPill` + `CircleIconBtn` 主题钮 + 212px 左侧分组导航栏 + 底部 `InfoCard`）。
 - **常用组件**：`PageTitle`、`Card`、`FileTile`、`KPICard`（`tnum` 等宽数字）、`Badge`、`DotBadge`、`EmptyState`、`InspectorStrip`、`Banner`、`SettingRow`、`StatusBar` 及 18 枚矢量图标（`IconTable` / `IconHome` / `IconHistory` / `IconSettings` / `IconShield` 等）。
-- `thdev init --type go-native` 默认即生成基于 `deskui.Shell` 的可运行多页面框架。
+- `thdev init --type go-native` 默认即生成基于 `deskui.Shell` 的可运行多页面框架，默认启用一体化隐藏标题栏（`TitleBarHiddenInset`）。
+
+## 6. 极轻原生形态（`deskapp` · 几 KB 跨四端）
+
+当工具无需直连串口/蓝牙等系统级 CGO 硬件外设时，优先使用 `type: "deskapp"`（`platforms: ["any"]`）：仅含 `app.json` + 可选 `main.js`，直接复用 AgentHub 宿主内置的 Go+MyGo+`deskui` GPU 引擎（零浏览器、零 WebView、零黑框弹窗；下载安装时直接拉取几 KB 整包秒换）。
+
+- **支持节点**：`page_title`、`banner`、`card`、`scroll`、`row`、`column`、`kpi`、`file_tile`、`text_input`、`search_field`、`segmented`、`progress`、`button`、`primary_button`、`copy_button`、`text`、`badge`、`dot_badge`、`divider`、`spacer`、`empty`、`inspector`、`setting_row`、`theme_controls`、`table`。
+- **内置 `host.*` 沙盒 API**：`pickFile`/`pickFiles`/`pickDir`/`saveFile`、`readSheet`/`diffTables`/`saveCSV`/`saveText`/`readTextFile`、`clipboardRead`/`clipboardWrite`、`kvGet`/`kvSet`/`kvDelete`、`sha256`/`base64Encode`/`base64Decode`/`now`/`baseName`、`hasPermission(perm)`、`call(source, action, args)`。
+- **精确 `app.json.permissions` 声明集合**（未声明一律拦截，首次调用弹窗由用户授权）：
+  - `fs:scoped_dir`（配合 `host.pickDir()` 在用户授权目录内读写）
+  - `connector:sheets.read`、`connector:sheets.write`（`sheets.inspect_workbook` 属 `read`）
+  - `connector:mail.read`、`connector:mail.write`
+  - `connector:feishu.read`、`connector:feishu.write`
+  - `web:https://域名/*`（仅 HTTPS、严格域名与路径段边界、自动 SSRF 防护）
+  - `connector:mcp.<slug>`（或 `connector:mcp.*`；**仅支持已同步且启用的本地 `stdio` MCP**，不支持 `http`/`sse` 或仅本机未同步 MCP）
+- **后台无窗口定时任务（`schedule_actions`）**：
+  - 在 `app.json` 声明 `[{ "action": "...", "label": "...", "desc": "...", "default_cron": "@daily 09:00" }]`。
+  - 支持 `@every <dur>`（≥1m）、`@hourly`、`@daily HH:MM` 或 5 段 cron；**须先在桌面窗口打开工具点击「始终允许」授权**，否则后台调度会返回 `PERMISSION_REQUIRED`。
+  - 可用 `thdev dev --fresh --blocked-perms fs:*` 回归首次授权弹窗与团队禁用策略。

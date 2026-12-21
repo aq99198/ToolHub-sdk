@@ -149,7 +149,7 @@ func (m *Manifest) Validate() error {
 	if m.Name == "" {
 		return errors.New("toolhub.json 缺少 name 字段")
 	}
-	if m.Version == "" || len(m.Version) > 32 || strings.ContainsAny(m.Version, "/\\ \t\r\n") {
+	if m.Version == "" || len(m.Version) > 32 || strings.ContainsAny(m.Version, `/\:*?"<>| 	`+"\r\n") || strings.Contains(m.Version, "..") {
 		return fmt.Errorf("无效的版本号 %q（示例: 1.0.0）", m.Version)
 	}
 	if m.Visibility != "" && !IsValidVisibility(m.Visibility) {
@@ -291,6 +291,20 @@ func CompareVersion(a, b string) int {
 				}
 				if strconv.Itoa(ib) == sb {
 					return -1
+				}
+				// Compare trailing prerelease suffix numerically when both share "<int>-<digits>" (e.g. 1.0.0-10 > 1.0.0-2).
+				if pIdxA, pIdxB := strings.IndexByte(sa, '-'), strings.IndexByte(sb, '-'); pIdxA >= 0 && pIdxB >= 0 {
+					paNum, ea := strconv.Atoi(sa[pIdxA+1:])
+					pbNum, eb := strconv.Atoi(sb[pIdxB+1:])
+					if ea == nil && eb == nil {
+						if paNum > pbNum {
+							return 1
+						}
+						if paNum < pbNum {
+							return -1
+						}
+						return 0
+					}
 				}
 				return strings.Compare(sa, sb)
 			}

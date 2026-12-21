@@ -126,7 +126,13 @@ func publishFeedArtifacts(m *manifest.Manifest, results []*buildResult, absOut, 
 			if _, statErr := os.Stat(prevRawPath); statErr == nil {
 				patchName := fmt.Sprintf("%s-%s-to-%s.patch", m.ID, sanitizeSlug(prevSlot.Version), sanitizeSlug(m.Version))
 				patchFullPath := filepath.Join(patchDir, patchName)
-				patchBytes, diffErr := bindiff.DiffFile(prevRawPath, rawCachePath, patchFullPath)
+				var patchBytes int64
+				var diffErr error
+				if res.PackageType == "deskapp" || res.PackageType == "zip" {
+					patchBytes, diffErr = bindiff.DiffZip(prevRawPath, rawCachePath, patchFullPath, res.Entry)
+				} else {
+					patchBytes, diffErr = bindiff.DiffFile(prevRawPath, rawCachePath, patchFullPath)
+				}
 				if diffErr != nil {
 					fmt.Fprintf(os.Stderr, "  ! 生成差分补丁失败 (%s -> %s): %v（将回退全量包）\n", prevSlot.Version, m.Version, diffErr)
 				} else {

@@ -34,7 +34,7 @@ func defaultSDKVersion() string {
 	if version := releasedSDKVersion(); version != "" {
 		return version
 	}
-	return "v0.6.2"
+	return "v0.6.3"
 }
 
 func runSDK(args []string) error {

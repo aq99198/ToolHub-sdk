@@ -64,7 +64,7 @@ func main() {
 	case "deploy-token":
 		err = runDeployToken(args)
 	case "version", "-version", "--version", "-v":
-		version := buildinfo.Version
+		version := strings.TrimPrefix(defaultSDKVersion(), "v")
 		if v := releasedSDKVersion(); v != "" {
 			version = strings.TrimPrefix(v, "v")
 		}
@@ -348,6 +348,8 @@ func runDev(args []string) error {
 	listen := fs.String("listen", "127.0.0.1:18088", "本地监听地址")
 	noCore := fs.Bool("no-core", false, "本次使用项目原生硬件环境")
 	noSDKUpgrade := fs.Bool("no-sdk-upgrade", false, "本次使用项目现有 SDK 依赖")
+	fresh := fs.Bool("fresh", false, "deskapp 调试前清空临时 data-dir（重新测试授权弹窗）")
+	blockedPerms := fs.String("blocked-perms", "", "deskapp 调试时模拟团队禁用权限列表（逗号分隔）")
 	_ = fs.Parse(args)
 
 	absDir, _ := filepath.Abs(*dir)
@@ -385,8 +387,14 @@ func runDev(args []string) error {
 			return fmt.Errorf("未找到 AgentHub 宿主程序，请设置 AGENTHUB_BIN=/path/to/AgentHub.exe 后重试 thdev dev")
 		}
 		tmpData := filepath.Join(os.TempDir(), "thdev-deskapp-dev-"+m.ID)
+		if *fresh {
+			_ = os.RemoveAll(tmpData)
+		}
 		_ = os.MkdirAll(tmpData, 0o755)
 		cmd := exec.Command(hostBin, "--run-deskapp", "--dir", absDir, "--data-dir", tmpData, "--tool-id", m.ID)
+		if bp := strings.TrimSpace(*blockedPerms); bp != "" {
+			cmd.Env = append(os.Environ(), "AGENTHUB_BLOCKED_PERMS="+bp)
+		}
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		fmt.Printf("[%s v%s] 启动 deskapp 本地预览 (%s)...\n", m.Name, m.Version, hostBin)
@@ -479,6 +487,12 @@ func runCheck(args []string) error {
 	}
 	fmt.Printf("✓ 清单校验通过: %s (%s) v%s [%s]\n", m.Name, m.ID, m.Version, m.Type)
 	fmt.Printf("  目标平台: %s\n", strings.Join(m.Platforms, ", "))
+	if m.Type == "deskapp" {
+		if err := validateDeskAppBundle(absDir, m); err != nil {
+			return err
+		}
+		fmt.Println("  deskapp 清单、权限与 JS 语法校验通过")
+	}
 	if effVis := m.EffectiveVisibility(); effVis != "" {
 		fmt.Printf("  申报密级: %s\n", formatVisibilityLabel(effVis))
 	}

@@ -388,17 +388,147 @@ func buildWebProject(dir, distDir string, m *manifest.Manifest) (*buildResult, e
 	}, nil
 }
 
+type deskAppScheduleAction struct {
+	Action      string `json:"action"`
+	Label       string `json:"label"`
+	Desc        string `json:"desc,omitempty"`
+	DefaultCron string `json:"default_cron,omitempty"`
+}
+
 type deskAppSpec struct {
-	Title     string `json:"title"`
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	MinWidth  int    `json:"min_width,omitempty"`
-	MinHeight int    `json:"min_height,omitempty"`
-	Preset    string `json:"preset,omitempty"`
-	Nav       []struct {
+	Title           string                  `json:"title"`
+	Version         string                  `json:"version,omitempty"`
+	Width           int                     `json:"width,omitempty"`
+	Height          int                     `json:"height,omitempty"`
+	MinWidth        int                     `json:"min_width,omitempty"`
+	MinHeight       int                     `json:"min_height,omitempty"`
+	Preset          string                  `json:"preset,omitempty"`
+	Permissions     []string                `json:"permissions,omitempty"`
+	ScheduleActions []deskAppScheduleAction `json:"schedule_actions,omitempty"`
+	Nav             []struct {
 		ID    string `json:"id"`
 		Label string `json:"label"`
 	} `json:"nav,omitempty"`
+}
+
+func validateDeskAppPermission(raw string) error {
+	p := strings.TrimSpace(raw)
+	low := strings.ToLower(p)
+	if p == "" {
+		return fmt.Errorf("app.json permissions 包含空项")
+	}
+	switch low {
+	case "fs:scoped_dir",
+		"connector:sheets.read", "connector:sheets.write",
+		"connector:mail.read", "connector:mail.write",
+		"connector:feishu.read", "connector:feishu.write",
+		"connector:mcp.*":
+		return nil
+	}
+	if strings.HasPrefix(low, "connector:mcp.") {
+		srv := strings.TrimPrefix(low, "connector:mcp.")
+		if srv == "" || strings.ContainsAny(srv, `/\:`) || strings.Contains(srv, "..") {
+			return fmt.Errorf("app.json 外部 MCP 权限标识非法: %q", p)
+		}
+		return nil
+	}
+	if strings.HasPrefix(low, "web:") {
+		pat := strings.TrimSpace(p[4:])
+		if pat == "" {
+			return fmt.Errorf("app.json web 权限缺少 URL 模式: %q", p)
+		}
+		if !strings.HasPrefix(strings.ToLower(pat), "https://") {
+			return fmt.Errorf("app.json web 权限仅允许 https:// 模式: %q", p)
+		}
+		return nil
+	}
+	return fmt.Errorf("app.json 包含未识别的权限键: %q（可选 fs:scoped_dir、connector:sheets|mail|feishu.read|write、connector:mcp.<slug>、web:https://...）", p)
+}
+
+func validateDeskAppScheduleExpr(raw string) error {
+	expr := strings.TrimSpace(raw)
+	if expr == "" {
+		return nil
+	}
+	low := strings.ToLower(expr)
+	if strings.HasPrefix(low, "@every ") || low == "@hourly" || strings.HasPrefix(low, "@daily ") {
+		return nil
+	}
+	if len(strings.Fields(expr)) == 5 {
+		return nil
+	}
+	return fmt.Errorf("app.json schedule_actions.default_cron 格式无效: %q（支持 @every 30m / @hourly / @daily 09:00 / 5 段 cron）", expr)
+}
+
+func validateDeskAppBundle(dir string, m *manifest.Manifest) error {
+	specPath := filepath.Join(dir, "app.json")
+	rawSpec, err := os.ReadFile(specPath)
+	if err != nil {
+		return fmt.Errorf("找不到 deskapp 清单文件 app.json: %w", err)
+	}
+	rawSpec = bytes.TrimPrefix(rawSpec, []byte{0xEF, 0xBB, 0xBF})
+	var spec deskAppSpec
+	if err := json.Unmarshal(rawSpec, &spec); err != nil {
+		return fmt.Errorf("app.json 格式无效: %w", err)
+	}
+	if strings.TrimSpace(spec.Title) == "" {
+		return fmt.Errorf("app.json 缺少有效的 title 字段")
+	}
+	if m != nil && strings.TrimSpace(spec.Version) != "" && manifest.CompareVersion(spec.Version, m.Version) != 0 {
+		fmt.Printf("! 提示：app.json version (%s) 与 toolhub.json version (%s) 不一致，建议保持同步\n", spec.Version, m.Version)
+	}
+	if spec.Preset != "" {
+		switch strings.ToLower(strings.TrimSpace(spec.Preset)) {
+		case "blue", "teal", "emerald", "amber":
+		default:
+			return fmt.Errorf("app.json preset 无效: %q（可选 blue / teal / emerald / amber）", spec.Preset)
+		}
+	}
+	seenNav := map[string]bool{}
+	for _, n := range spec.Nav {
+		id := strings.TrimSpace(n.ID)
+		if id == "" || strings.TrimSpace(n.Label) == "" {
+			return fmt.Errorf("app.json nav 项必须同时包含非空 id 与 label")
+		}
+		if seenNav[id] {
+			return fmt.Errorf("app.json nav 存在重复 id: %q", id)
+		}
+		seenNav[id] = true
+	}
+	seenPerm := map[string]bool{}
+	for _, p := range spec.Permissions {
+		if err := validateDeskAppPermission(p); err != nil {
+			return err
+		}
+		low := strings.ToLower(strings.TrimSpace(p))
+		if seenPerm[low] {
+			return fmt.Errorf("app.json permissions 存在重复声明: %q", p)
+		}
+		seenPerm[low] = true
+	}
+	seenAct := map[string]bool{}
+	for _, sa := range spec.ScheduleActions {
+		act := strings.TrimSpace(sa.Action)
+		if act == "" {
+			return fmt.Errorf("app.json schedule_actions 包含空的 action")
+		}
+		if seenAct[act] {
+			return fmt.Errorf("app.json schedule_actions 存在重复 action: %q", act)
+		}
+		seenAct[act] = true
+		if err := validateDeskAppScheduleExpr(sa.DefaultCron); err != nil {
+			return err
+		}
+	}
+	jsPath := filepath.Join(dir, "main.js")
+	if rawJS, jsErr := os.ReadFile(jsPath); jsErr == nil {
+		if err := validateDeskAppJS(rawJS); err != nil {
+			return err
+		}
+	} else if os.IsNotExist(jsErr) {
+		fmt.Println("! 提示：未发现 main.js（将仅以 app.json 静态页面模式运行）")
+	}
+	return nil
 }
 
 func validateDeskAppJS(raw []byte) error {
@@ -460,6 +590,43 @@ func validateDeskAppJS(raw []byte) error {
 			inStr = ch
 			continue
 		}
+		// Skip simple JS regex literals (e.g. /[}\]]/ or /\//) after token boundaries to avoid false positives.
+		if ch == '/' && next != '/' && next != '*' && next != 0 {
+			prev := rune(0)
+			for j := i - 1; j >= 0; j-- {
+				if runes[j] != ' ' && runes[j] != '\t' && runes[j] != '\r' && runes[j] != '\n' {
+					prev = runes[j]
+					break
+				}
+			}
+			if prev == 0 || strings.ContainsRune("=(,[!:?;{&|+-*%~^", prev) {
+				inClass := false
+				k := i + 1
+				foundEnd := false
+				for ; k < len(runes); k++ {
+					rc := runes[k]
+					if rc == '\n' {
+						break
+					}
+					if rc == '\\' {
+						k++
+						continue
+					}
+					if rc == '[' {
+						inClass = true
+					} else if rc == ']' {
+						inClass = false
+					} else if rc == '/' && !inClass {
+						foundEnd = true
+						break
+					}
+				}
+				if foundEnd {
+					i = k
+					continue
+				}
+			}
+		}
 		switch ch {
 		case '(', '{', '[':
 			stack = append(stack, ch)
@@ -487,39 +654,12 @@ func validateDeskAppJS(raw []byte) error {
 }
 
 func buildDeskAppProject(dir, distDir string, m *manifest.Manifest) (*buildResult, error) {
-	specPath := filepath.Join(dir, "app.json")
-	rawSpec, err := os.ReadFile(specPath)
-	if err != nil {
-		return nil, fmt.Errorf("找不到 deskapp 清单文件 app.json: %w", err)
-	}
-	rawSpec = bytes.TrimPrefix(rawSpec, []byte{0xEF, 0xBB, 0xBF})
-	var spec deskAppSpec
-	if err := json.Unmarshal(rawSpec, &spec); err != nil {
-		return nil, fmt.Errorf("app.json 格式无效: %w", err)
-	}
-	if strings.TrimSpace(spec.Title) == "" {
-		return nil, fmt.Errorf("app.json 缺少有效的 title 字段")
-	}
-	if spec.Preset != "" {
-		switch strings.ToLower(strings.TrimSpace(spec.Preset)) {
-		case "blue", "teal", "emerald", "amber":
-		default:
-			return nil, fmt.Errorf("app.json preset 无效: %q（可选 blue / teal / emerald / amber）", spec.Preset)
-		}
-	}
-	for _, n := range spec.Nav {
-		if strings.TrimSpace(n.ID) == "" || strings.TrimSpace(n.Label) == "" {
-			return nil, fmt.Errorf("app.json nav 项必须同时包含非空 id 与 label")
-		}
-	}
-	if rawJS, jsErr := os.ReadFile(filepath.Join(dir, "main.js")); jsErr == nil {
-		if err := validateDeskAppJS(rawJS); err != nil {
-			return nil, err
-		}
+	if err := validateDeskAppBundle(dir, m); err != nil {
+		return nil, err
 	}
 
 	var files []string
-	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -539,8 +679,9 @@ func buildDeskAppProject(dir, distDir string, m *manifest.Manifest) (*buildResul
 			return nil
 		}
 		low := strings.ToLower(base)
-		// Strictly exclude tool manifests, docs, hidden/secret files, logs, backups, and symlinks.
+		// Strictly exclude tool manifests, docs, hidden/secret files, keys, logs, backups, and symlinks.
 		if strings.HasPrefix(base, ".") || base == manifest.FileName || base == "AGENTS.md" ||
+			low == "credentials.json" || strings.HasSuffix(low, ".key") || strings.HasSuffix(low, ".pem") ||
 			strings.HasSuffix(low, ".log") || strings.HasSuffix(low, ".bak") || strings.HasSuffix(low, ".tmp") ||
 			strings.HasSuffix(low, ".exe") || strings.HasSuffix(low, ".zip") {
 			return nil
